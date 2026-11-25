@@ -166,6 +166,7 @@ def test_xsea_analytic_matches_bruteforce_mlr(rng):
 # Full NiSpace workflow
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 @pytest.mark.parametrize("method", ["pearson", "spearman", "mlr"])
 def test_full_workflow_analytic_vs_bruteforce(synthetic_nispace, toy_regression, method):
     nsp = synthetic_nispace
@@ -184,6 +185,30 @@ def test_full_workflow_analytic_vs_bruteforce(synthetic_nispace, toy_regression,
     else:
         assert res.shape == (nsp._Y.shape[0], n_parcels)
         np.testing.assert_allclose(res.to_numpy(), res_bf.to_numpy(), atol=ATOL)
+
+
+@pytest.mark.parametrize("engine", ["analytic", "bruteforce"])
+@pytest.mark.parametrize("synthetic_nispace", [True], indirect=True)
+def test_spearman_influence_with_nan_matches_scipy(synthetic_nispace, engine):
+    """Independent reference (scipy only): full rho = spearmanr(nan_policy="omit"),
+    i.e. ranks on the pair's complete parcels; excluding a region keeps those ranks
+    fixed. Regions the pair does not use (NaN in x or y) are NaN."""
+    from scipy.stats import pearsonr, rankdata, spearmanr
+    nsp = synthetic_nispace
+    nsp.colocalize(method="spearman", verbose=False)
+    res = diagnostics.regional_influence(nsp, method="spearman", engine=engine, signed=True,
+                                         verbose=False)
+    X, y = np.asarray(nsp._X, dtype=float), np.asarray(nsp._Y, dtype=float)[0]
+    for i_x, x_lab in enumerate(nsp._X.index):
+        x = X[i_x]
+        m = ~np.isnan(x) & ~np.isnan(y)
+        rx, ry = rankdata(x[m]), rankdata(y[m])
+        full = np.arctanh(spearmanr(x, y, nan_policy="omit")[0])
+        expected = np.full(x.size, np.nan)
+        idx = np.where(m)[0]
+        for j, i in enumerate(idx):
+            expected[i] = full - np.arctanh(pearsonr(np.delete(rx, j), np.delete(ry, j))[0])
+        np.testing.assert_allclose(res[x_lab].to_numpy()[0], expected, atol=1e-5)
 
 
 def test_full_workflow_outlier_ground_truth(synthetic_nispace, toy_regression):

@@ -134,6 +134,7 @@ def test_stat_type_matches_method_primary_stat(synthetic_nispace):
 # Observed statistic: correctness, method families, unsupported methods
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_full_window_matches_plain_colocalize_pearson(synthetic_nispace):
     nsp = synthetic_nispace
     n_parcels = nsp._Y.shape[1]
@@ -153,6 +154,7 @@ def test_full_window_matches_plain_colocalize_pearson(synthetic_nispace):
                                    atol=ATOL)
 
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_r_to_z_false_returns_raw_rho_matching_plain_colocalize(synthetic_nispace):
     nsp = synthetic_nispace
     n_parcels = nsp._Y.shape[1]
@@ -194,6 +196,7 @@ def test_r_to_z_no_op_for_non_rho_method(synthetic_nispace):
     assert out["r_to_z"] is False
 
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_full_window_matches_plain_colocalize_mlr(synthetic_nispace):
     nsp = synthetic_nispace
     n_parcels = nsp._Y.shape[1]

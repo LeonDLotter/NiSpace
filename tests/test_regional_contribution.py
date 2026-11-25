@@ -139,6 +139,7 @@ def test_xsea_contribution_shapes_and_quadrant(rng, xsea_method):
 # Full NiSpace workflow
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_full_workflow_mean_equals_rho(synthetic_nispace):
     """mean(contribution) equals the *raw* rho -- colocalize() stores the
     Fisher-z-transformed rho by default (r_to_z=True), so compare against

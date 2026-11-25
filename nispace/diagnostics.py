@@ -241,6 +241,11 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
     Returns
     -------
     pandas.DataFrame or dict of pandas.DataFrame
+        NaN for regions the result did not use: missing in Y or in that X map
+        (for mlr/dominance/pls/pcr: in any X map). For spearman, regions are
+        excluded from the ranks the stored colocalization used (each X–Y pair
+        ranked on its complete regions); the remaining ranks are not
+        recomputed after the exclusion.
     """
     verbose = set_log(lgr, nsp._verbose if verbose is None else verbose)
     lgr.info("*** diagnostics.regional_influence() - Estimating regional influence. ***")
@@ -285,7 +290,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
         y_colocalize_fun=_y_colocalize, stat=stat,
         adj_r2=adj_r2, r_to_z=r_to_z, dtype=dtype,
         xsea=xsea, xsea_method=xsea_aggregation_method if xsea else None,
-        signed=signed,
+        signed=signed, rerank=coloc_kwargs.get("rerank", False),
     )
 
     _infl_list = Parallel(n_jobs=n_proc)(

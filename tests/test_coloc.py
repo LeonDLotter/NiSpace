@@ -17,7 +17,7 @@ import pytest
 from scipy.stats import pearsonr, spearmanr, rankdata
 
 from nispace.stats.coloc import (
-    pearson, corr, rank1d, rank2d,
+    pearson, corr, rank1d, rank2d, rerank_dropped, pearson_rows,
     partialpearson, partialcorr,
     mlr, r2, beta, dominance,
     pls, pcr, fast_pls1,
@@ -88,6 +88,62 @@ def test_spearman_with_nan_matches_scipy_listwise_omit(rng):
     mask = ~np.isnan(x) & ~np.isnan(y)
     ranked = rank2d(np.column_stack([x[mask], y[mask]]))
     assert np.isclose(pearson(ranked[:, 0], ranked[:, 1]), expected)
+
+
+# ── rerank_dropped / pearson_rows: pairwise Spearman from marginal ranks ─────
+# colocalize() ranks each map once over its own non-NaN parcels (rank2d) and
+# re-ranks only pairs with mismatched NaN patterns. That must equal scipy's
+# pairwise re-ranking (spearmanr(nan_policy="omit")), ties included.
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_rerank_dropped_matches_rankdata_on_kept_values(rng, dtype):
+    x = np.round(rng.normal(size=80), 1)  # many ties
+    x[[3, 4]] = x[10]  # a tie group that is partly dropped below
+    drop = np.zeros(80, bool)
+    drop[[0, 3, 7, 40, 41]] = True
+    r = rankdata(x, method="average").astype(dtype) - 1
+    got = rerank_dropped(r[~drop], r[drop])
+    expected = rankdata(x[~drop], method="average") - 1
+    assert got.dtype == dtype
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_rerank_dropped_no_drop_is_identity(rng):
+    r = rank1d(rng.normal(size=20))
+    np.testing.assert_array_equal(rerank_dropped(r, r[:0]), r)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pearson_rows_rerank_matches_scipy_spearman_omit(rng, dtype):
+    n_x, n = 5, 120
+    X = np.round(rng.normal(size=(n_x, n)), 1)  # ties
+    y = np.round(X[0] + X[1] + rng.normal(size=n), 1)
+    X[0, :4] = np.nan                 # NaN in x only
+    X[1, [10, 50, 100]] = np.nan
+    X[2, [20, 21]] = np.nan           # overlaps with the y NaN at 20
+    y[[20, 60, 61]] = np.nan          # NaN in y, so every row is affected
+    # X[3], X[4]: no NaN of their own, only y's
+    expected = [spearmanr(X[i], y, nan_policy="omit")[0] for i in range(n_x)]
+
+    X_r = rank2d(X.T).T.astype(dtype)  # marginal ranks, as colocalize() stores them
+    y_r = rank2d(y[:, None])[:, 0].astype(dtype)
+    got = pearson_rows(X_r, y_r, True)
+    np.testing.assert_allclose(got, expected, atol=1e-5 if dtype == np.float32 else 1e-12)
+
+    # without rerank: Pearson on marginal ranks, which differs whenever NaNs mismatch
+    got_marginal = pearson_rows(X_r, y_r, False)
+    for i in range(n_x):
+        m = ~np.isnan(X[i]) & ~np.isnan(y)
+        assert np.isclose(got_marginal[i], pearson(X_r[i][m], y_r[m]))
+    assert not np.allclose(got_marginal, expected, atol=1e-6)
+
+
+def test_pearson_rows_without_nan_equals_pearson(rng):
+    X = rng.normal(size=(4, 50))
+    y = rng.normal(size=50)
+    for rerank in (False, True):
+        np.testing.assert_array_equal(
+            pearson_rows(X, y, rerank), [pearson(X[i], y) for i in range(4)])
 
 
 # ── partialpearson / partialcorr vs pingouin.partial_corr ────────────────────

@@ -6,7 +6,7 @@ from ..utils.utils import tqdm
 import logging
 lgr = logging.getLogger(__name__)
 from ..utils.utils import nan_detector
-from ..stats.coloc import (pearson, mutualinfo, r2, mlr, dominance, fast_pls1, pcr, lasso, ridge, elasticnet, rank2d)
+from ..stats.coloc import (pearson, pearson_rows, mutualinfo, r2, mlr, dominance, fast_pls1, pcr, lasso, ridge, elasticnet, rank2d)
 from ..stats.misc import rho_to_z, z_to_rho, residuals_nan
 from .constants import _COLOC_METHODS, _COLOC_METHODS_DROPOPT, _COLOC_METHODS_PERM
 
@@ -198,23 +198,22 @@ def _get_colocalize_fun(method,
                         xsea=False, xsea_method="mean",
                         r_to_z=True, r_equal_one="raise", adj_r2=True, mlr_individual=False, 
                         parcel_mask_regularized=None, parcel_tr_te_splits=None, parcel_train_pct=None, 
-                        n_components=2,
+                        n_components=2, rerank=False,
                         seed=None, verbose=False, dtype=np.float32, **kwargs):
-   
+    # rerank: only meaningful for the pearson-type branch below, and only when X and Y
+    # arrive as plain ranks (rank2d() over each map's own finite parcels, no Z
+    # residualization). Then a pair whose NaN patterns differ is re-ranked on its
+    # pairwise-complete parcels, giving textbook Spearman (= scipy.stats.spearmanr(...,
+    # nan_policy="omit")) instead of Pearson on ranks that still count the dropped
+    # parcels. Re-ranking ranks is exact: ranking is order-preserving and keeps ties
+    # (stats.coloc.rerank_dropped). Pairs with matching NaN patterns skip it.
+
     ## case pearson / spearman
     if method in ["pearson", "spearman", "partialpearson", "partialspearman"]:
-        
-        def _y_colocalize(X, y, weights=None):  
-            parcel_mask_y = ~np.isnan(y)
-            # iterate x (atlases/predictors)
-            _colocs = np.zeros(X.shape[0], dtype=dtype)
-            for i_x in range(X.shape[0]):
-                x = X[i_x, :]
-                parcel_mask = parcel_mask_y & ~np.isnan(x)
-                _colocs[i_x] = pearson(
-                    x=x[parcel_mask], # atlas
-                    y=y[parcel_mask], # subject
-                ) 
+
+        def _y_colocalize(X, y, weights=None):
+            # one compiled loop over x (atlases/predictors), pairwise-complete parcels
+            _colocs = pearson_rows(X, y, rerank).astype(dtype)
             if r_equal_one == "raise":
                 if np.isclose(_colocs, 1).any():
                     raise ValueError(f"'{method}' colocalization equal to 1 detected! Are you "

@@ -1709,10 +1709,17 @@ class NiSpace:
             :meth:`colocalize` (raises if none has ever been set). One of:
 
             * ``"pearson"`` -- Pearson correlation
-            * ``"spearman"`` -- Pearson correlation on ranks
+            * ``"spearman"`` -- Pearson correlation on ranks. Parcels missing
+              (NaN) in either map are dropped and the remaining parcels are
+              re-ranked, as in ``scipy.stats.spearmanr(..., nan_policy="omit")``.
             * ``"partialpearson"`` -- Pearson with Z regressed out
             * ``"partialspearman"`` -- Spearman with Z regressed out (Z is also
-              ranked, a "standard" partial-Spearman)
+              ranked, a "standard" partial-Spearman). With NaNs, each map is
+              ranked and residualized on its own non-missing parcels, not on the
+              parcels shared by X, Y and Z, so results can differ slightly from a
+              complete-case partial Spearman (e.g. ``pingouin.partial_corr``).
+              The same applies to ``"spearman"`` with Z regression
+              (``regress_z``).
             * ``"mi"`` -- mutual information
             * ``"slr"`` -- simple linear regression (one X predictor at a time)
             * ``"mlr"`` -- multiple linear regression (all X maps as joint
@@ -2128,6 +2135,9 @@ class NiSpace:
             parcel_train_pct=parcel_train_pct,
             parcel_tr_te_splits=parcel_tr_te_splits,
             parcel_mask_regularized=self._no_nan.copy(),
+            # pairwise re-ranking for Spearman with mismatched NaNs: only valid while X and Y
+            # are plain ranks, i.e. not Z-residualized (see _get_colocalize_fun)
+            rerank=bool(rank) and not regress_z,
             **kwargs
         )
         if self._x_with_self:

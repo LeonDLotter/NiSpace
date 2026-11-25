@@ -48,12 +48,15 @@ import logging
 lgr = logging.getLogger(__name__)
 
 from ..stats.loo import pearson_loo, mlr_loo
-from ..stats.coloc import pearson, mlr
+from ..stats.coloc import pearson, mlr, rerank_dropped
 from ..stats.misc import rho_to_z
 from ..utils.utils import nan_detector
 
 
 _ANALYTIC_METHODS = {"pearson", "spearman", "partialpearson", "partialspearman", "mlr"}
+# methods that fit one joint model on the parcels complete in ALL X maps (listwise);
+# every other method treats each X map (or set member) separately (pairwise)
+_LISTWISE_METHODS = {"mlr", "dominance", "pls", "pcr"}
 _BRUTEFORCE_UNSUPPORTED = {"lasso", "ridge", "elasticnet"}
 _BRUTEFORCE_N_WARN_THRESHOLD = 1000
 
@@ -96,8 +99,26 @@ def _get_aggr_fun_axis0(xsea_method):
         lgr.critical_raise(f"XSEA aggregation method '{xsea_method}' not defined!", ValueError)
 
 
+def _pairwise_ranks(x, y):
+    """Re-rank marginal ranks `x`, `y` on their pairwise-complete parcels, NaN elsewhere.
+
+    The same ranks colocalize("spearman") correlates (see `rerank` in
+    core/colocalize.py's _get_colocalize_fun). Excluding one parcel from these
+    vectors keeps the other ranks fixed, which is the leave-one-out both engines
+    compute; the result matches the stored colocalization at full data.
+    """
+    mask_x, mask_y = ~np.isnan(x), ~np.isnan(y)
+    mask = mask_x & mask_y
+    x_p = np.full(x.shape, np.nan, dtype=x.dtype)
+    y_p = np.full(y.shape, np.nan, dtype=y.dtype)
+    x_p[mask] = rerank_dropped(x[mask], x[mask_x & ~mask_y])
+    y_p[mask] = rerank_dropped(y[mask], y[mask_y & ~mask_x])
+    return x_p, y_p
+
+
 def _get_region_influence_fun_analytic(method, adj_r2=True, r_to_z=True, dtype=np.float32,
-                                       xsea=False, xsea_method=None, signed=False):
+                                       xsea=False, xsea_method=None, signed=False,
+                                       rerank=False):
     """Build the per-Y-row analytic regional-influence closure for one method.
 
     ``signed=False`` (default) takes the absolute value of the full-data and
@@ -119,10 +140,12 @@ def _get_region_influence_fun_analytic(method, adj_r2=True, r_to_z=True, dtype=n
             n_x, n_parcels = X.shape
             out = np.empty((n_x, n_parcels), dtype=dtype)
             for i_x in range(n_x):
-                x = X[i_x]
-                mask = ~np.isnan(y) & ~np.isnan(x)
-                rho_full = pearson(x[mask], y[mask])
-                loo = pearson_loo(x, y).astype(np.float64)
+                x, y_x = X[i_x], y
+                if rerank:
+                    x, y_x = _pairwise_ranks(x, y)
+                mask = ~np.isnan(y_x) & ~np.isnan(x)
+                rho_full = pearson(x[mask], y_x[mask])
+                loo = pearson_loo(x, y_x).astype(np.float64)
                 if r_to_z:
                     rho_full = rho_to_z(np.array([rho_full], dtype=np.float64))[0]
                     loo = rho_to_z(loo)
@@ -142,10 +165,12 @@ def _get_region_influence_fun_analytic(method, adj_r2=True, r_to_z=True, dtype=n
                 loo_per_gene = np.empty((n_genes, n_parcels), dtype=np.float64)
                 rho_full_per_gene = np.empty(n_genes, dtype=np.float64)
                 for i_g in range(n_genes):
-                    x = set_X[i_g]
-                    mask = ~np.isnan(y) & ~np.isnan(x)
-                    rho_full_per_gene[i_g] = pearson(x[mask], y[mask])
-                    loo_per_gene[i_g] = pearson_loo(x, y)
+                    x, y_x = set_X[i_g], y
+                    if rerank:
+                        x, y_x = _pairwise_ranks(x, y)
+                    mask = ~np.isnan(y_x) & ~np.isnan(x)
+                    rho_full_per_gene[i_g] = pearson(x[mask], y_x[mask])
+                    loo_per_gene[i_g] = pearson_loo(x, y_x)
                 if r_to_z:
                     rho_full_per_gene = rho_to_z(rho_full_per_gene)
                     loo_per_gene = rho_to_z(loo_per_gene)
@@ -189,7 +214,7 @@ def _get_region_influence_fun_analytic(method, adj_r2=True, r_to_z=True, dtype=n
 
 
 def _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=np.float32, xsea=False,
-                                         signed=False):
+                                         signed=False, rerank=False, listwise=False):
     """Build the per-Y-row brute-force regional-influence closure.
 
     Reuses the already-built colocalization closure (nsp._colocs_fun[method]
@@ -206,25 +231,63 @@ def _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=np.float3
     of `signed`: R^2-based stats are not reliably >= 0 under adj_r2=True
     (adjusted R^2 can go negative), so abs() must be gated on the stat being
     genuinely bidirectional, not relied on as a coincidental no-op.
+
+    Regions a result did not use (NaN in Y, or in that X map; for ``listwise``
+    joint models in any X map) get NaN, as in the analytic engine. ``rerank``
+    (rank methods, see _pairwise_ranks) excludes regions from the pairwise
+    re-ranked data, matching the analytic engine and the stored colocalization.
     """
 
     def _maybe_abs(arr):
         return arr if (signed or stat != "rho") else np.abs(arr)
 
+    def _unused(X_nan_i, y_nan_i, per_row):
+        """Parcels a result did not use -> NaN (as the analytic engine), not a 0 delta.
+        X_nan_i: (n_rows,) NaN flags of the X rows at parcel i."""
+        if y_nan_i:
+            return True
+        return X_nan_i if per_row else X_nan_i.any()
+
+    def _loo(X, y, weights):
+        n_parcels = X.shape[1]
+        full = _maybe_abs(np.asarray(y_colocalize_fun(X, y, weights)[stat], dtype=np.float64))
+        per_row = not listwise and full.ndim == 1 and full.shape[0] == X.shape[0]
+        out = np.empty((n_parcels,) + full.shape, dtype=np.float64)
+        for i in range(n_parcels):
+            X_i = np.delete(X, i, axis=1)
+            y_i = np.delete(y, i)
+            res_i = _maybe_abs(np.asarray(y_colocalize_fun(X_i, y_i, weights)[stat], dtype=np.float64))
+            out[i] = full - res_i
+            unused = _unused(np.isnan(X[:, i]), np.isnan(y[i]), per_row)
+            if np.ndim(unused):
+                out[i][unused] = np.nan
+            elif unused:
+                out[i] = np.nan
+        return np.moveaxis(out, 0, -1).astype(dtype)
+
     if not xsea:
         def _y_region_influence(X, y, weights=None):
-            n_parcels = X.shape[1]
-            full = _maybe_abs(np.asarray(y_colocalize_fun(X, y, weights)[stat], dtype=np.float64))
-            out = np.empty((n_parcels,) + full.shape, dtype=np.float64)
-            for i in range(n_parcels):
-                X_i = np.delete(X, i, axis=1)
-                y_i = np.delete(y, i)
-                res_i = _maybe_abs(np.asarray(y_colocalize_fun(X_i, y_i, weights)[stat], dtype=np.float64))
-                out[i] = full - res_i
-            return np.moveaxis(out, 0, -1).astype(dtype)
+            if not rerank:
+                return _loo(X, y, weights)
+            # the closure re-ranks pairs with mismatched NaNs from *complete* marginal
+            # ranks; a deleted column would leave a gap it cannot correct. Feed it the
+            # pairwise-re-ranked pair instead, one X row at a time (NaN patterns then
+            # match, so it correlates the given ranks as they are)
+            out = []
+            for i_x in range(X.shape[0]):
+                x_p, y_p = _pairwise_ranks(X[i_x], y)
+                out.append(_loo(x_p[np.newaxis], y_p, weights)[0])
+            return np.stack(out).astype(dtype)
     else:
         def _y_region_influence(X_dict, y, weights=None):
             n_parcels = y.shape[0]
+            if rerank and any((np.isnan(v) != np.isnan(y)).any() for v in X_dict.values()):
+                lgr.warning(
+                    "regional_influence(engine='bruteforce') with XSEA and a rank method: "
+                    "set members and Y have different NaN patterns, so the excluded-region "
+                    "results do not re-rank each member pairwise as colocalize() does. Use "
+                    "engine='analytic' (exact)."
+                )
             full = _maybe_abs(np.asarray(y_colocalize_fun(X_dict, y, weights)[stat], dtype=np.float64))
             out = np.empty((n_parcels,) + full.shape, dtype=np.float64)
             for i in range(n_parcels):
@@ -232,6 +295,15 @@ def _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=np.float3
                 y_i = np.delete(y, i)
                 res_i = _maybe_abs(np.asarray(y_colocalize_fun(X_dict_i, y_i, weights)[stat], dtype=np.float64))
                 out[i] = full - res_i
+                # a set uses parcel i unless Y misses it, or (pairwise) all members
+                # miss it, or (listwise) any member misses it
+                if full.ndim == 1 and full.shape[0] == len(X_dict):
+                    for i_s, v in enumerate(X_dict.values()):
+                        nan_i = np.isnan(v[:, i])
+                        if np.isnan(y[i]) or (nan_i.any() if listwise else nan_i.all()):
+                            out[i][i_s] = np.nan
+                elif np.isnan(y[i]):
+                    out[i] = np.nan
             return np.moveaxis(out, 0, -1).astype(dtype)
 
     return _y_region_influence
@@ -239,8 +311,13 @@ def _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=np.float3
 
 def _get_region_influence_fun(method, engine, n_parcels, y_colocalize_fun=None, stat=None,
                               adj_r2=True, r_to_z=True, dtype=np.float32,
-                              xsea=False, xsea_method=None, signed=False):
-    """Top-level dispatcher. Returns (closure, engine_used)."""
+                              xsea=False, xsea_method=None, signed=False, rerank=False):
+    """Top-level dispatcher. Returns (closure, engine_used).
+
+    ``rerank``: the colocalization closure's own flag (``_coloc_kwargs_by_method[
+    method]["rerank"]``): X/Y are plain ranks and pairs with mismatched NaNs are
+    re-ranked pairwise. Only used for the correlation methods."""
+    rerank = bool(rerank) and method in _SIGNED_METHODS
 
     if method in _BRUTEFORCE_UNSUPPORTED:
         lgr.critical_raise(
@@ -272,11 +349,12 @@ def _get_region_influence_fun(method, engine, n_parcels, y_colocalize_fun=None, 
                 "partialpearson/partialspearman/mlr)."
             )
         fun = _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=dtype, xsea=xsea,
-                                                   signed=signed)
+                                                   signed=signed, rerank=rerank,
+                                                   listwise=method in _LISTWISE_METHODS)
     else:
         fun = _get_region_influence_fun_analytic(
             method, adj_r2=adj_r2, r_to_z=r_to_z, dtype=dtype, xsea=xsea, xsea_method=xsea_method,
-            signed=signed,
+            signed=signed, rerank=rerank,
         )
 
     return fun, engine

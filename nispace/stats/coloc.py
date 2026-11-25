@@ -37,8 +37,8 @@ def rank1d(arr):
     -----
     Used internally by `rank2d` (per non-NaN column) and by `corr` (when
     `rank=True`). `core/colocalize.py`'s Spearman path ranks data via
-    `rank2d` and then calls plain `pearson` on the ranks, rather than
-    calling `rank1d`/`corr` directly.
+    `rank2d` and then calls plain `pearson` on the ranks; it calls `rank1d`
+    again only to re-rank pairs with mismatched NaN patterns.
     """
 
     n = arr.size
@@ -81,7 +81,10 @@ def rank2d(arr):
     -----
     Used by `core/colocalize.py`'s `_rank_regress` to rank X/Y/null arrays
     for Spearman-style correlation, where different columns may have
-    different NaN patterns.
+    different NaN patterns. Ranks are marginal (each column over its own
+    non-NaN entries); the Spearman closure re-ranks a pair on its
+    pairwise-complete entries when their NaN patterns differ (`rerank` in
+    `_get_colocalize_fun`).
     """
 
     if arr.ndim == 1:
@@ -166,6 +169,87 @@ def pearson(x, y):
     if den == 0.0:
         return np.nan
     return num / den
+
+
+@njit(cache=True, nogil=True)
+def rerank_dropped(ranks, dropped):
+    """Mid-ranks of the kept entries of a ranked vector after some entries are removed.
+
+    Parameters
+    ----------
+    ranks : np.ndarray, shape (n,), dtype float
+        Mid-ranks (as from `rank1d`) of the entries that are kept.
+    dropped : np.ndarray, shape (k,), dtype float
+        Mid-ranks, from the same ranking, of the entries that are removed.
+
+    Returns
+    -------
+    reranked : np.ndarray, shape (n,), same dtype as `ranks`
+        Identical to `rank1d` applied to the kept original values. An entry
+        with rank r moves down by the number of removed entries ranked below
+        it plus half the number of removed entries tied with it (which share
+        its mid-rank exactly), so ties are handled exactly. O(n log k).
+        Mid-ranks are multiples of 0.5, exact in float32 up to n ~ 8e6.
+    """
+    # hand-written binary search: np.searchsorted with array needles is ~10x slower
+    # in numba, and this sits in the permutation hot path
+    d = np.sort(dropped)
+    k = d.size
+    out = np.empty_like(ranks)
+    for j in range(ranks.size):
+        r = ranks[j]
+        lo, hi = 0, k
+        while lo < hi:  # first index with d >= r
+            mid = (lo + hi) // 2
+            if d[mid] < r:
+                lo = mid + 1
+            else:
+                hi = mid
+        hi = lo
+        while hi < k and d[hi] == r:  # dropped entries tied with r
+            hi += 1
+        out[j] = r - 0.5 * (lo + hi)
+    return out
+
+
+@njit(cache=True, nogil=True)
+def pearson_rows(X, y, rerank=False):
+    """Pearson correlation of each row of `X` with `y` on pairwise-complete entries.
+
+    Parameters
+    ----------
+    X : np.ndarray, shape (n_x, n), dtype float
+        May contain NaN.
+    y : np.ndarray, shape (n,), dtype float
+        May contain NaN.
+    rerank : bool, default False
+        Set when `X` rows and `y` are marginal ranks (`rank2d`, each over its
+        own non-NaN entries). A pair whose NaN patterns differ is then re-ranked
+        on its pairwise-complete entries (`rerank_dropped`), which gives
+        textbook Spearman, as ``scipy.stats.spearmanr(..., nan_policy="omit")``.
+
+    Returns
+    -------
+    r : np.ndarray, shape (n_x,), dtype float64
+        NaN where a pair has zero variance.
+    """
+    n_x = X.shape[0]
+    out = np.empty(n_x, dtype=np.float64)
+    mask_y = ~np.isnan(y)
+    n_y = mask_y.sum()
+    for i in range(n_x):
+        x = X[i]
+        mask_x = ~np.isnan(x)
+        mask = mask_x & mask_y
+        x_m = x[mask]
+        y_m = y[mask]
+        if rerank:
+            if x_m.size < mask_x.sum():
+                x_m = rerank_dropped(x_m, x[mask_x & ~mask_y])
+            if y_m.size < n_y:
+                y_m = rerank_dropped(y_m, y[mask_y & ~mask_x])
+        out[i] = pearson(x_m, y_m)
+    return out
 
 
 @njit(cache=True, nogil=True)

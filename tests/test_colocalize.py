@@ -11,10 +11,12 @@ regional_influence()/regional_contribution():
 
 import numpy as np
 import pandas as pd
-from scipy.stats import rankdata
+import pytest
+from scipy.stats import rankdata, spearmanr
 
 from nispace import NiSpace
 from nispace.core.colocalize import _get_colocalize_fun, _xsea_aggregate
+from nispace.stats.coloc import rank2d
 
 
 def test_rank_does_not_leak_across_methods(synthetic_nispace):
@@ -87,6 +89,77 @@ def test_partialspearman_ranks_z_too(rng):
     standard_partial_spearman = (rxy - rxz * ryz) / np.sqrt((1 - rxz**2) * (1 - ryz**2))
 
     np.testing.assert_allclose(got_rho, standard_partial_spearman, atol=1e-3)
+
+
+def _nan_mismatch_nispace(rng, n_parcels=150):
+    x = rng.normal(size=(3, n_parcels))
+    y = x[0] + x[1] + rng.normal(scale=2, size=n_parcels)
+    z = rng.normal(size=n_parcels)
+    x[0, :4] = np.nan
+    x[1, [10, 50, 100]] = np.nan
+    y[20] = np.nan
+    labs = [f"p{i}" for i in range(n_parcels)]
+    nsp = NiSpace(
+        x=pd.DataFrame(x, index=["x0", "x1", "x2"], columns=labs),
+        y=pd.DataFrame(y[None], index=["y0"], columns=labs),
+        z=pd.DataFrame(z[None], index=["z0"], columns=labs),
+        parcellation=None, standardize=False, n_proc=1, verbose=False, return_self=False,
+    )
+    nsp.fit()
+    return nsp, x, y
+
+
+def test_spearman_with_mismatched_nan_matches_scipy_omit(rng):
+    """With different NaN patterns in X and Y, "spearman" re-ranks each pair on its
+    pairwise-complete parcels (= scipy's nan_policy="omit"), instead of Pearson on
+    ranks that still count the parcels dropped for that pair."""
+    nsp, x, y = _nan_mismatch_nispace(rng)
+    nsp.colocalize(method="spearman", regress_z=False, verbose=False)
+    got = np.tanh(nsp.get_colocalizations(method="spearman").to_numpy()[0])
+    expected = [spearmanr(x[i], y, nan_policy="omit")[0] for i in range(3)]
+    np.testing.assert_allclose(got, expected, atol=1e-6)
+    # the stored closure (reused by permute() for every null draw) re-ranks too
+    assert nsp._coloc_kwargs_by_method["spearman"]["rerank"] is True
+    # and so does the closure rebuilt after unpickling
+    X_r = rank2d(np.asarray(nsp._X, dtype=np.float64).T).T
+    y_r = rank2d(np.asarray(nsp._Y, dtype=np.float64).T).T[0]
+    np.testing.assert_allclose(
+        np.tanh(nsp._build_colocs_fun("spearman")(X_r, y_r)["rho"]), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("maps_which", ["X", "Y"])
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
+def test_permute_spearman_nulls_match_scipy_on_null_maps(synthetic_nispace, maps_which):
+    """End to end through permute(): every null colocalization must equal scipy's
+    spearmanr(nan_policy="omit") on the stored null map. Shuffled maps carry their
+    NaNs to new parcels, so in the NaN variant almost every null pair has mismatched
+    NaN patterns (the spin-null medial-wall case)."""
+    nsp = synthetic_nispace
+    nsp.colocalize(method="spearman", verbose=False)
+    nsp.permute("maps", maps_which=maps_which, maps_method="random", n_perm=20, seed=3,
+                verbose=False)
+    _, nulls = nsp.get_colocalizations(method="spearman", get_nulls=True,
+                                       nulls_permute_what="maps")
+    null_maps = nsp._nulls["maps_null"].to_array()  # (n_null_maps, n_perm, n_parcels)
+    X, Y = np.asarray(nsp._X, dtype=float), np.asarray(nsp._Y, dtype=float)
+
+    for i_x, x_lab in enumerate(nsp._X.index):
+        got = np.tanh(np.asarray(nulls[x_lab], dtype=float))  # (n_Y, n_perm)
+        for i_y in range(Y.shape[0]):
+            for p in range(null_maps.shape[1]):
+                x = null_maps[i_x, p] if maps_which == "X" else X[i_x]
+                y = null_maps[i_y, p] if maps_which == "Y" else Y[i_y]
+                expected = spearmanr(x, y, nan_policy="omit")[0]
+                np.testing.assert_allclose(got[i_y, p], expected, atol=1e-5)
+
+
+def test_rerank_off_when_z_regressed(rng):
+    """Residuals are not ranks: with Z regression the closure must not re-rank."""
+    nsp, _, _ = _nan_mismatch_nispace(rng)
+    nsp.colocalize(method="partialspearman", verbose=False)
+    assert nsp._coloc_kwargs_by_method["partialspearman"]["rerank"] is False
+    nsp.colocalize(method="pearson", verbose=False)
+    assert nsp._coloc_kwargs_by_method["pearson"]["rerank"] is False
 
 
 # ── XSEA gene-to-set aggregation must never average raw rho (2026-07-29) ──────

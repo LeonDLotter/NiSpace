@@ -172,8 +172,21 @@ def fake_parcellation(fake_parc_data):
                                   name="fake", verbose=False)
 
 
+def add_mismatched_nans(X, Y):
+    """Copies of X/Y with different NaN patterns per map (none at parcel 0, the
+    toy_regression outlier). With mismatched NaNs, a correct pairwise analysis
+    differs from one that ranks/standardizes each map before masking the pair, so
+    value checks should run on this variant too. X[2] stays NaN-free (it only loses
+    Y's NaN parcel)."""
+    X, Y = X.copy(), Y.copy()
+    X[0, [5, 17]] = np.nan
+    X[1, 11] = np.nan
+    Y[:, 23] = np.nan
+    return X, Y
+
+
 @pytest.fixture
-def synthetic_nispace(toy_regression):
+def synthetic_nispace(toy_regression, request):
     """A fully synthetic, network-free, fitted NiSpace object.
 
     ``parcellation=None`` with DataFrame x/y input bypasses all parcellation
@@ -181,10 +194,16 @@ def synthetic_nispace(toy_regression):
     and io.parcellate_data() passes DataFrames/ndarrays through as
     already-parcellated) -- no real Parcellation object, no network or
     data-repo access needed.
+
+    Opt-in NaN variant: ``@pytest.mark.parametrize("synthetic_nispace", [False, True],
+    indirect=True)`` runs the test also with mismatched NaNs in X and Y
+    (:func:`add_mismatched_nans`). Use it for every test that checks values.
     """
     from nispace import NiSpace
 
     X, Y, w, outlier_idx = toy_regression
+    if getattr(request, "param", False):
+        X, Y = add_mismatched_nans(X, Y)
     n_x, n_parcels = X.shape
     n_y = Y.shape[0]
 

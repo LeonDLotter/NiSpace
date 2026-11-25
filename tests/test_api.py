@@ -79,20 +79,27 @@ def test_get_z_raises_when_no_z_data(synthetic_nispace):
 
 # ── colocalize() / get_colocalizations() ─────────────────────────────────────
 
-def test_colocalize_pearson_matches_direct_correlation(synthetic_nispace):
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
+@pytest.mark.parametrize("method", ["pearson", "spearman"])
+def test_colocalize_matches_direct_correlation(synthetic_nispace, method):
+    from scipy.stats import pearsonr, spearmanr
     nsp = synthetic_nispace
     # r_to_z=False: colocalize()'s "pearson" defaults to Fisher-z transforming
     # the correlation (r_to_z=True), so disable it here for a direct, untransformed
-    # comparison against plain np.corrcoef.
-    nsp.colocalize(method="pearson", r_to_z=False, verbose=False)
+    # comparison against scipy on each pair's complete parcels (NaN variant: the
+    # X and Y maps have different NaN patterns)
+    nsp.colocalize(method=method, r_to_z=False, verbose=False)
     coloc = nsp.get_colocalizations(verbose=False)
 
     X = np.array(nsp.get_x(verbose=False))
     Y = np.array(nsp.get_y(verbose=False))
-    expected = np.array([
-        [np.corrcoef(x_row, y_row)[0, 1] for x_row in X]
-        for y_row in Y
-    ])
+    ref = pearsonr if method == "pearson" else spearmanr
+
+    def _ref(x, y):
+        m = ~np.isnan(x) & ~np.isnan(y)
+        return ref(x[m], y[m])[0]
+
+    expected = np.array([[_ref(x_row, y_row) for x_row in X] for y_row in Y])
     np.testing.assert_allclose(coloc.to_numpy(), expected, atol=1e-5)
 
 
@@ -999,6 +1006,7 @@ def test_copy_shallow_shares_mutable_state(synthetic_nispace):
     assert len(nsp._colocs) == 0  # shared dict, original affected too
 
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_pickle_roundtrip_preserves_colocalizations(synthetic_nispace, tmp_path):
     nsp = synthetic_nispace
     nsp.colocalize(method="pearson", verbose=False)
@@ -1045,6 +1053,7 @@ def test_pickle_roundtrip_save_nulls_false_drops_nulls(permuted_maps_nispace, tm
     )
 
 
+@pytest.mark.parametrize("synthetic_nispace", [False, True], indirect=True)
 def test_pickle_omits_coloc_closures_and_reload_rebuilds_them(synthetic_nispace, tmp_path):
     """Colocalization closures are dill-pickled by value (raw bytecode), which breaks across
     Python versions (a 3.9 pickle raised NameError: 'zeros' in permute() under 3.11). They
