@@ -978,16 +978,20 @@ def _apply_collection_filter(#dataset: str,
     if maps is None or len(maps) == 0:
         filtered_map_files = collection_df["map"].unique()
     elif isinstance(maps[0],Path):
-        map_names = [_rm_ext(f.name) for f in maps]
+        # name -> path lookup (first path wins for duplicate names); O(N + M), not O(N * M)
+        name_to_path = {}
+        for f in maps:
+            name_to_path.setdefault(_rm_ext(f.name), f)
         filtered_map_files = [
-            maps[map_names.index(f_name)] for f_name in collection_df["map"].unique()
-            if f_name in map_names
+            name_to_path[f_name] for f_name in collection_df["map"].unique()
+            if f_name in name_to_path
         ]
-        collection_df = collection_df[collection_df["map"].isin(map_names)]
+        collection_df = collection_df[collection_df["map"].isin(list(name_to_path))]
     else:
+        maps_set = set(maps)
         filtered_map_files = [
-            f_name for f_name in collection_df["map"].unique() 
-            if any(m == f_name for m in maps)
+            f_name for f_name in collection_df["map"].unique()
+            if f_name in maps_set
         ]
         collection_df = collection_df[collection_df["map"].isin(filtered_map_files)]
     
