@@ -911,9 +911,10 @@ class Parcellation:
             self._labels_img_byhemi_dict[space] = {"L": labels_img, "R": labels_img}
             self._labels_byhemi_dict[space]     = {"L": self._labels, "R": self._labels}
         elif not is_uni:
-            (idc_lh, idc_rh), (li_lh, li_rh) = find_parcel_hemispheres(img)
+            idc_lh, idc_rh = self._resolve_parcel_hemi(space, img, is_surf)
             self._idc_byhemi_dict[space]        = {"L": idc_lh,  "R": idc_rh}
-            self._labels_img_byhemi_dict[space] = {"L": li_lh,   "R": li_rh}
+            self._labels_img_byhemi_dict[space] = {"L": labels_img[idc_lh],
+                                                   "R": labels_img[idc_rh]}
             # label names by hemi
             lbl = self._labels
             self._labels_byhemi_dict[space] = {
@@ -931,6 +932,50 @@ class Parcellation:
                 h_key: self._labels[idc_all],
                 other: np.array([]),
             }
+
+    def _resolve_parcel_hemi(self, space, img, is_surf):
+        """Per-hemisphere parcel indices (label order) for a two-hemisphere *space*.
+
+        Surfaces: the hemisphere file defines the side. Volumes: the label prefix
+        (``hemi-L_``/``hemi-R_``) wins; parcels without one take the side (sign of x) that
+        holds most of their voxels, so no parcel is dropped. Labels that disagree with the
+        image are reported once, here (``_fit_space`` runs once per space).
+        """
+        (idc_lh, idc_rh), _ = find_parcel_hemispheres(img)
+        idc_lh, idc_rh = np.asarray(idc_lh, dtype=int), np.asarray(idc_rh, dtype=int)
+        n = len(self._labels)
+        if len(idc_lh) + len(idc_rh) != n:
+            return idc_lh, idc_rh  # label/image count mismatch: reported by validation
+
+        from_image = np.full(n, None, dtype=object)
+        from_image[idc_lh], from_image[idc_rh] = "L", "R"
+        from_labels = hemi_from_labels(self._labels)
+        labelled = np.array([h is not None for h in from_labels], dtype=bool)
+
+        disagree = np.flatnonzero(labelled & (from_labels != from_image))
+        if len(disagree):
+            show = ", ".join(f"'{self._labels[i]}'" for i in disagree[:10])
+            more = f" (+{len(disagree) - 10} more)" if len(disagree) > 10 else ""
+            used = ("the hemisphere files are used" if is_surf else
+                    "the labels are used; check the labels or the image's orientation")
+            lgr.warning(
+                f"Parcellation '{self._name}', space '{space}': {len(disagree)} parcel(s) "
+                f"whose 'hemi-L'/'hemi-R' label disagrees with "
+                f"{'their surface file' if is_surf else 'the side holding most of their voxels'}: "
+                f"{show}{more}; {used}.")
+        if is_surf:
+            return idc_lh, idc_rh
+
+        if labelled.any() and not labelled.all():
+            unl = np.flatnonzero(~labelled)
+            show = ", ".join(f"'{self._labels[i]}' -> {from_image[i]}" for i in unl[:10])
+            more = f" (+{len(unl) - 10} more)" if len(unl) > 10 else ""
+            lgr.info(
+                f"Parcellation '{self._name}', space '{space}': {len(unl)} parcel(s) without "
+                f"a 'hemi-L'/'hemi-R' label assigned to the side holding most of their "
+                f"voxels: {show}{more}.")
+        hemi = np.where(labelled, from_labels, from_image)
+        return np.flatnonzero(hemi == "L"), np.flatnonzero(hemi == "R")
 
     def set_active_space(self, space):
         """Activate *space* for this Parcellation instance.
@@ -1598,53 +1643,43 @@ class Parcellation:
         space = space or self._space
         return self._hemi_dict.get(space)
 
-    def get_parcel_hemi(self, space=None, source="auto", return_source=False):
+    def get_parcel_hemi(self, space=None):
         """Hemisphere of each parcel, in label order: ``"L"``, ``"R"``, or None.
+
+        The same assignment as :meth:`get_idc_byhemi` (used by the null maps and PaSTA).
+        Surface parcels: the hemisphere file they are in. Volume parcels: the label prefix
+        ``hemi-L_``/``hemi-R_`` (NiSpace convention) where present; parcels without one
+        (e.g. midline structures) take the side (sign of x) that holds most of their
+        voxels, so every parcel gets a side. Labels that disagree with the image raise a
+        warning when the space is fitted.
 
         Parameters
         ----------
         space : str, optional
-            Space whose image is used with ``source="image"``. Default: the space of
+            Space whose image is used. Default: the active space, else the space of
             :meth:`get_centroids`.
-        source : {"auto", "labels", "image"}, default "auto"
-            ``"labels"``: from the label prefixes ``hemi-L_``/``hemi-R_`` (NiSpace
-            convention); parcels without a prefix (e.g. midline structures) get None.
-            ``"image"``: from the image, as in :meth:`get_idc_byhemi`: surface parcels by
-            their hemisphere's file, volume parcels by the side (sign of x) that holds most
-            of their voxels, so every parcel gets a side, midline structures included.
-            ``"auto"``: labels if any label has a prefix, else the image.
-            Bilateral parcellations (:meth:`make_bilateral`) give None for every parcel.
-        return_source : bool, default False
-            Also return the source used: ``"labels"``, ``"image"`` or ``"bilateral"``.
 
         Returns
         -------
         np.ndarray of object, shape (n_parcels,)
-            Optionally with the source as a second element.
+            ``"L"``/``"R"`` per parcel. Bilateral parcellations (:meth:`make_bilateral`)
+            give None for every parcel.
         """
-        if source not in ("auto", "labels", "image"):
-            lgr.critical_raise(f"source must be 'auto', 'labels' or 'image', not '{source}'.",
-                               ValueError)
-        n = len(self._labels)
         if self._bilateral:
-            out, used = np.full(n, None, dtype=object), "bilateral"
-        else:
-            from_labels = hemi_from_labels(self._labels)
-            if source == "labels" or (source == "auto"
-                                      and any(h is not None for h in from_labels)):
-                out, used = from_labels, "labels"
-            else:
-                space = space or self._centroid_space()
-                self.get_image(space)
-                self._fit_space(space)
-                out, used = np.full(n, None, dtype=object), "image"
-                for h, idc in self.get_idc_byhemi(space).items():
-                    if idc is not None and len(idc):
-                        out[np.asarray(idc, dtype=int)] = h
-        return (out, used) if return_source else out
+            return np.full(len(self._labels), None, dtype=object)
+        space = space or self._space or self._centroid_space()
+        self.get_image(space)
+        self._fit_space(space)
+        out = np.full(len(self._labels), None, dtype=object)
+        for h, idc in self.get_idc_byhemi(space).items():
+            if idc is not None and len(idc):
+                out[np.asarray(idc, dtype=int)] = h
+        return out
 
     def get_idc_byhemi(self, space=None):
         """Return ``{'L': array, 'R': array}`` of parcel indices for *space* (default: active space).
+
+        The hemisphere rule is described in :meth:`get_parcel_hemi`.
 
         Parameters
         ----------

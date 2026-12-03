@@ -348,27 +348,32 @@ def test_normalize_with_moran_skips_pasta(data, caplog):
     nsp.plot(permute_what="xmaps", maps_method="moran", values="z", show=False)
 
 
-def test_custom_parcellation_without_prefixes_uses_image_hemispheres(fake_parc_data, fake_maps,
-                                                                     caplog):
+@pytest.mark.parametrize("relabel", ["plain", "one_unlabelled"])
+def test_custom_parcellation_uses_parcellation_hemispheres(fake_parc_data, fake_maps, relabel):
+    """Hemispheres from Parcellation.get_parcel_hemi(): label prefixes, else the image's
+    majority side. Unlabelled parcels are kept (on their majority side), not left out."""
     from nispace.core.parcellation import Parcellation
     img, labels, grid = fake_parc_data
-    plain = [f"region{i}" for i in range(len(labels))]
-    parc = Parcellation.from_path(img, space="MNI152NLin6Asym", labels=plain,
+    if relabel == "plain":
+        lab = [f"region{i}" for i in range(len(labels))]
+    else:
+        lab = list(labels)
+        lab[0] = "vermis"
+    parc = Parcellation.from_path(img, space="MNI152NLin6Asym", labels=lab,
                                   dist_mat=grid["dist_mat"], symmetric=True, name="custom",
                                   verbose=False)
     nsp = NiSpace(x=fake_maps(2, seed=0), y=fake_maps(1, seed=3), parcellation=parc,
                   verbose=False, n_proc=1).fit()
     nsp.colocalize("pearson")
-    with caplog.at_level(logging.INFO):
-        nsp.permute("maps", maps_method="pasta", verbose=True)
-    assert "parcellation image" in caplog.text
+    nsp.permute("maps", maps_method="pasta")
     p = nsp.get_p_values(maps_method="pasta")
-    lh = parc.get_parcel_hemi() == "L"
+    hemi = parc.get_parcel_hemi()
+    assert all(h in ("L", "R") for h in hemi) and (hemi == "L").sum() == 12
+    lh = hemi == "L"
     X, Y = _f32(nsp.get_x()), _f32(nsp.get_y())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         fit = pasta.pasta_bilateral(X[0], Y[0], lh, parc.get_centroids())
-    assert lh.sum() == 12
     if fit.run_status:
         assert p.iloc[0, 0] == pytest.approx(fit.pef, rel=1e-5)
     else:

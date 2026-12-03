@@ -3091,15 +3091,18 @@ class NiSpace:
 
             Hemispheres: an isotropic variogram cannot model the correlation between
             homotopic regions, so a whole-brain test of bilateral data is too liberal.
-            With parcels in both hemispheres (from the ``hemi-L``/``hemi-R`` label
-            prefixes, or ``maps_hemi``), PaSTA therefore runs within each hemisphere and
+            With parcels in both hemispheres (from
+            :meth:`~nispace.core.parcellation.Parcellation.get_parcel_hemi`: the
+            ``hemi-L``/``hemi-R`` label prefixes, else the side of the parcellation image
+            that holds most of a parcel; without a parcellation from the label prefixes;
+            or ``maps_hemi``), PaSTA therefore runs within each hemisphere and
             the two Fisher-z correlations are combined, weighted by N_eff - 3, assuming
             correlation ``maps_k`` between the hemispheres' test statistics. The
             default ``maps_k=1`` is valid for any dependence between the hemispheres
             and conservative when maps are only partly symmetric (the test then has
-            about the effective sample size of one hemisphere). Parcels without a
-            hemisphere (e.g. midline structures) are left out of the test. Data from
-            one hemisphere are tested in one run. For ``"spearman"``, maps are ranked
+            about the effective sample size of one hemisphere). Parcels set to None in
+            ``maps_hemi`` (or, without a parcellation, labels without a prefix) are left
+            out of the test. Data from one hemisphere are tested in one run. For ``"spearman"``, maps are ranked
             within each hemisphere.
 
             This is the p-value of this method, with its limitations: in bilateral
@@ -3221,7 +3224,9 @@ class NiSpace:
         maps_hemi : array-like, pandas.Series, or str
             ``maps_method="pasta"`` only: ``"L"``/``"R"``/None per parcel (a Series is
             matched to the parcel labels), or ``"L"``/``"R"`` for single-hemisphere data.
-            Default: from the parcel labels.
+            None excludes a parcel (e.g. a midline structure) from the test. Default: the
+            parcellation's assignment (``get_parcel_hemi()``), or without a parcellation
+            the label prefixes.
         maps_coords : array-like of shape (n_parcels, 3)
             ``maps_method="pasta"`` only: parcel coordinates. Default: the
             parcellation's centroids (required without a parcellation).
@@ -4615,24 +4620,19 @@ class NiSpace:
         # hemispheres
         if hemi is None:
             if self._parc is not None and list(labels) == [str(l) for l in self._parc.get_labels()]:
-                hemi, hemi_src = self._parc.get_parcel_hemi(return_source=True)
+                # label prefixes, else the image's majority side (logged by the parcellation);
+                # bilateral (L/R averaged) parcellations: None everywhere -> one "hemisphere"
+                hemi = self._parc.get_parcel_hemi()
+                if getattr(self._parc, "_bilateral", False):
+                    hemi = None
             else:
-                hemi, hemi_src = hemi_from_labels(labels), "labels"
-            if hemi_src == "bilateral":
-                hemi = None  # bilateral (L/R averaged) parcellation: one "hemisphere"
-            elif all(h is None for h in hemi):
-                lgr.critical_raise(
-                    "maps_method='pasta': cannot tell the hemispheres from the parcel labels "
-                    "(no 'hemi-L'/'hemi-R' prefixes) or a parcellation. Pass maps_hemi: an "
-                    "array with 'L', 'R' or None per parcel, or 'L'/'R' if all data are from "
-                    "one hemisphere.", ValueError)
-            elif hemi_src == "image":
-                lgr.info(
-                    "The parcel labels have no 'hemi-L'/'hemi-R' prefixes: hemispheres are taken "
-                    "from the parcellation image (volume parcels by the side holding most of "
-                    "their voxels). Midline structures (e.g. brainstem, vermis) are thereby "
-                    "assigned to a hemisphere; pass maps_hemi with None for them to leave them "
-                    "out of the test.")
+                hemi = hemi_from_labels(labels)
+                if all(h is None for h in hemi):
+                    lgr.critical_raise(
+                        "maps_method='pasta': cannot tell the hemispheres from the parcel labels "
+                        "(no 'hemi-L'/'hemi-R' prefixes) without a parcellation. Pass maps_hemi: "
+                        "an array with 'L', 'R' or None per parcel, or 'L'/'R' if all data are "
+                        "from one hemisphere.", ValueError)
         elif isinstance(hemi, pd.Series):
             hemi = hemi.reindex(labels).to_numpy(dtype=object)
         try:
@@ -4643,9 +4643,8 @@ class NiSpace:
             n_l, n_r = int((hemi == "L").sum()), int((hemi == "R").sum())
             n_none = len(hemi) - n_l - n_r
             if n_none:
-                lgr.info(f"{n_none} parcel(s) without a hemisphere (e.g. midline structures) "
-                         "are left out of the PaSTA test; the stored colocalizations include "
-                         "them.")
+                lgr.info(f"{n_none} parcel(s) without a hemisphere are left out of the PaSTA "
+                         "test; the stored colocalizations include them.")
             mode = "bilateral" if (n_l and n_r) else "single"
         else:
             mode = "single"
