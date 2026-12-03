@@ -3,12 +3,12 @@
 Citation
 ========
 
-There is currently no dedicated toolbox paper for ``NiSpace``. Please cite at least the following when you use our tools in your work:
+There is currently no dedicated toolbox paper for ``NiSpace``; a preprint is expected in 2027. Until then, please cite at least the following when you use our tools in your work:
 
 * NiSpace Zenodo DOI: :cite:`lotter_zenodo2024`
 * JuSpace toolbox paper: :cite:`dukart2021`
 * neuromaps toolbox paper: :cite:`markello2022`
-* Application papers in the context of which ``NiSpace``'s core methods were developed:
+* _`Application papers` in the context of which ``NiSpace``'s core methods were developed:
   :cite:`lotter2023`; :cite:`lotter2024`; :cite:`lotter_npp2024`; :cite:`lotter2026`
 * If you use the implemented null map functions:
 

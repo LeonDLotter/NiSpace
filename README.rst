@@ -41,6 +41,25 @@ The ``NiSpace`` (NeuroImaging Spatial Colocalization Environment) toolbox aims t
 **Using an AI assistant?** Point it to `AGENTS.md <https://github.com/LeonDLotter/NiSpace/blob/dev/AGENTS.md>`__: a compact guide to choosing an analysis, the rules for valid inference, and how (not) to interpret colocalizations. It may be useful for humans, too.
 
 
+How to cite
+-----------
+
+There is currently no dedicated toolbox paper for ``NiSpace``; a preprint is expected in 2027. Until then, when you use ``NiSpace`` in your work, please cite:
+
+* ``NiSpace`` Zenodo DOI: `Lotter & Dukart, Zenodo 2024 <https://doi.org/10.5281/zenodo.12514622>`_
+* The `application papers <https://nispace.readthedocs.io/en/latest/citation.html#application-papers>`__ in which ``NiSpace``'s core methods were developed.
+* The toolboxes and methods you use, e.g., null models (see the `citation page <https://nispace.readthedocs.io/en/latest/citation.html>`__).
+* The original sources of the reference data you use. ``NiSpace`` prints them when you fetch a dataset (see `Use & Attribution of third-party data`_).
+
+**Contributors.** ``NiSpace`` is developed by Leon D. Lotter. We thank everyone who contributed to its development:
+
+* Jürgen Dukart (supervision; head of `Biomarker Development @ INM-7, FZJ <https://biomarker.inm7.de>`__)
+* Laura Buchloh (evaluation and validation of spatial null models)
+* Alfred Al Dawalibi (user interface development)
+* Onur Icin (user interface development)
+* Rachel Bamberger (testing in applied projects)
+
+
 Installation
 ------------
 
@@ -164,19 +183,6 @@ There are of course many other related tools available, of which a few are liste
      - null maps, group permutation, set permutation
      - volume, surface
      - Python-API (GUI planned)
-
-
-Citation
---------
-
-There is currently no dedicated toolbox paper for ``NiSpace``. Please cite the following when you use our tools in your work:
-
-* ``NiSpace`` Zenodo DOI: `Lotter & Dukart, Zenodo 2024 <https://doi.org/10.5281/zenodo.12514622>`_
-* JuSpace toolbox paper: `Dukart et al., HBM 2021 <https://doi.org/10.1002/hbm.25244>`_
-* neuromaps toolbox paper: `Markello, Hansen, et al., Nat. Methods 2022 <https://doi.org/10.1038/s41592-022-01625-w>`_
-* Application papers in the context of which ``NiSpace``'s core methods were developed: `Lotter et al., Neurosci. & Biobehav. Rev. 2023 <https://doi.org/10.1016/j.neubiorev.2023.105042>`_; `Lotter et al., Nat. Commun. 2024 <https://doi.org/10.1038/s41467-024-52366-7>`_; `Lotter et al., bioRxiv 2026 <https://doi.org/10.64898/2026.04.28.721294>`_
-
-See the documentation's `citation <https://nispace.readthedocs.io/en/latest/citation.html>`_ section for more information.
 
 
 Contact
