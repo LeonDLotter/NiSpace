@@ -281,7 +281,7 @@ def _custom_y_nulls(nsp, n):
 
 
 def _n_null_colocs(nsp):
-    _, nulls = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="ymaps", verbose=False)
+    _, nulls = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="ymaps", verbose=False)
     return next(iter(nulls.values())).shape[1]   # {x_label: (stat, n_perm)}
 
 
@@ -311,8 +311,8 @@ def test_permute_explicit_larger_n_perm_than_provided_nulls_raises(synthetic_nis
 
 def test_get_colocalizations_generic_maps_nulls(permuted_maps_nispace):
     nsp = permuted_maps_nispace
-    _, nulls = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="maps", verbose=False)
-    _, nulls_x = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="xmaps", verbose=False)
+    _, nulls = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="maps", verbose=False)
+    _, nulls_x = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="xmaps", verbose=False)
     assert nulls.keys() == nulls_x.keys()
     for stat in nulls:
         pd.testing.assert_frame_equal(nulls[stat], nulls_x[stat])
@@ -512,7 +512,7 @@ def test_get_p_values_after_groups_then_maps_without_pooled_p(grouped_nispace):
     pd.testing.assert_frame_equal(nsp.get_p_values(permute_what="xmaps", verbose=False), p_maps)
     pd.testing.assert_frame_equal(nsp.get_p_values(permute_what="groups", verbose=False),
                                   p_groups)
-    _, nulls = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="xmaps",
+    _, nulls = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="xmaps",
                                        verbose=False)
     assert nulls is not None
     nsp.correct_p(mc_method="fdr_bh", verbose=False)
@@ -1144,3 +1144,9 @@ def test_init_rejects_unknown_kwargs(kwarg):
     # silently swallowed by **kwargs
     with pytest.raises(TypeError, match=kwarg):
         NiSpace(x=pd.DataFrame(np.zeros((1, 3))), **{kwarg: False})
+
+
+def test_get_colocalizations_get_nulls_renamed(synthetic_nispace):
+    # renamed to return_nulls in 0.1.0 (return_* = adds to the returned output)
+    with pytest.raises(TypeError, match="get_nulls"):
+        synthetic_nispace.get_colocalizations(get_nulls=True)

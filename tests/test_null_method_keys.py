@@ -122,8 +122,8 @@ def test_nulls_and_normalized_per_null_method(nsp, dist_mat):
     z_m = nsp.get_colocalizations(normalized=True, maps_method="moran")
     assert z_r.shape == z_m.shape == (2, 4)
     assert not np.allclose(z_r.values, z_m.values)
-    _, nulls_r = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="xmaps",
+    _, nulls_r = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="xmaps",
                                          maps_method="random")
-    _, nulls_m = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="xmaps",
+    _, nulls_m = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="xmaps",
                                          maps_method="moran")
     assert not np.allclose(nulls_r["x0"].values, nulls_m["x0"].values)

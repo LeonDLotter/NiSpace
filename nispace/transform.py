@@ -19,7 +19,7 @@ from .utils.utils import set_log
 from .utils.utils_datasets import get_file
 from .utils.utils_transforms import (adap_bary_area_weights, resample_popular, sample_field,
                                      volume_sampling_matrix)
-from .datasets import _resolve_nispace_data_dir, fetch_template
+from .datasets import _nispace_data_dir, fetch_template
 
 lgr = logging.getLogger("nispace")
 
@@ -178,7 +178,7 @@ def _resolve_space(space, strict=True):
                  f"Known aliases: {list(_SPACE_ALIASES)}.")
 
 
-def _resolve_field(mni_from, mni_to, nispace_data_dir, hash_check=True):
+def _resolve_field(mni_from, mni_to, hash_check=True):
     """Return the local path to the EasyReg field for mni_from → mni_to."""
     transform_json = read_json(_DATALIB / "transform.json")
     if mni_to in transform_json and mni_from in transform_json[mni_to]:
@@ -200,7 +200,7 @@ def _resolve_field(mni_from, mni_to, nispace_data_dir, hash_check=True):
         f"Using {direction} warp field estimated with EasyReg "
         f"(DOI: {_EASYREG_DOI})."
     )
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
     return get_file(
         Path(nispace_data_dir) / entry["remote"],
         **entry,
@@ -209,7 +209,7 @@ def _resolve_field(mni_from, mni_to, nispace_data_dir, hash_check=True):
 
 
 def mni_to_mni(img, mni_from, mni_to, order=3, res=None,
-               nispace_data_dir=None, hash_check=True, verbose=True):
+               hash_check=True, verbose=True):
     """Transform a NIfTI image between MNI template spaces using EasyReg fields.
 
     Deformation fields were estimated with EasyReg :cite:`iglesias2023` (Freesurfer), which
@@ -290,10 +290,6 @@ def mni_to_mni(img, mni_from, mni_to, order=3, res=None,
         A ``UserWarning`` is raised when ``res`` is finer than the input
         voxel size (the output grid is denser but effective resolution is
         still limited by the input).
-    nispace_data_dir : str or Path, optional
-        Override for the NiSpace data directory. Defaults to the
-        ``NISPACE_DATA_DIR`` environment variable or the standard download
-        cache.
     hash_check : bool
         Verify the downloaded field file against the expected hash.
         Default ``True``. Set to ``False`` to skip integrity checks (e.g.
@@ -335,14 +331,13 @@ def mni_to_mni(img, mni_from, mni_to, order=3, res=None,
     :cite:`iglesias2023` (EasyReg); :cite:`hoffmann2022` (SynthMorph);
     :cite:`billot2023` (SynthSeg).
     """
-    _resolve_nispace_data_dir(nispace_data_dir)  # deprecated parameter: sets NISPACE_DATA_DIR
     return SpaceTransformer(
         mni_from, mni_to, res=res, method=order, hash_check=hash_check, verbose=verbose,
     ).fit().transform(img)
 
 
 def compute_transform_displacement(mni_from, mni_to,
-                                   nispace_data_dir=None, hash_check=True,
+                                   hash_check=True,
                                    verbose=True):
     """Compute a voxel-wise displacement magnitude map for a MNI space transform.
 
@@ -361,10 +356,6 @@ def compute_transform_displacement(mni_from, mni_to,
         and aliases as :func:`mni_to_mni`.
     mni_to : str
         Target MNI space. Same options as ``mni_from``.
-    nispace_data_dir : str or Path, optional
-        Override for the NiSpace data directory. Defaults to the
-        ``NISPACE_DATA_DIR`` environment variable or the standard download
-        cache.
     hash_check : bool
         Verify the downloaded field file against the expected hash.
         Default ``True``.
@@ -404,7 +395,7 @@ def compute_transform_displacement(mni_from, mni_to,
     mni_to   = _resolve_space(mni_to)
 
     lgr.info(f"Computing displacement map '{mni_from}' → '{mni_to}'.")
-    field_path = _resolve_field(mni_from, mni_to, nispace_data_dir, hash_check=hash_check)
+    field_path = _resolve_field(mni_from, mni_to, hash_check=hash_check)
 
     field_img = nib.load(str(field_path))
     field_data = field_img.get_fdata()          # (x, y, z, 3) absolute RAS coords
@@ -612,7 +603,7 @@ def _surface_coords_in_mni(mni_from, space_to, den_to, hemi, hash_check=True):
                               check_file_hash=hash_check, verbose=False)
         coords = _gii_arrays(mesh)[0].astype(np.float64)
         if mni_from != _REGFUSION_SPACE:
-            field = _resolve_field(mni_from, _REGFUSION_SPACE, None, hash_check=hash_check)
+            field = _resolve_field(mni_from, _REGFUSION_SPACE, hash_check=hash_check)
             coords = sample_field(nib.load(str(field)), coords)
         return coords
     return _cached(("regfusion", mni_from, space_to, den_to, hemi, hash_check), build)
@@ -799,7 +790,7 @@ class SpaceTransformer:
         except ImportError as exc:
             raise ImportError("MNI-to-MNI transforms require 'nitransforms'. "
                               "Install with: pip install nitransforms") from exc
-        field_path = _resolve_field(self.space_from, self.space_to, None, hash_check=self.hash_check)
+        field_path = _resolve_field(self.space_from, self.space_to, hash_check=self.hash_check)
         # EasyReg coordinate-map field (is_deltas=False: absolute RAS coords, not displacements)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=UserWarning, module="nitransforms")

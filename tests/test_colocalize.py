@@ -138,7 +138,7 @@ def test_permute_spearman_nulls_match_scipy_on_null_maps(synthetic_nispace, maps
     nsp.colocalize(method="spearman", verbose=False)
     nsp.permute("maps", maps_which=maps_which, maps_method="random", n_perm=20, seed=3,
                 verbose=False)
-    _, nulls = nsp.get_colocalizations(method="spearman", get_nulls=True,
+    _, nulls = nsp.get_colocalizations(method="spearman", return_nulls=True,
                                        nulls_permute_what="maps")
     null_maps = nsp._nulls["maps_null"].to_array()  # (n_null_maps, n_perm, n_parcels)
     X, Y = np.asarray(nsp._X, dtype=float), np.asarray(nsp._Y, dtype=float)

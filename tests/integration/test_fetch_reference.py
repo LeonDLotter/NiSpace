@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nispace.datasets import fetch_reference, fetch_map_info, fetch_metadata, fetch_collection
+from nispace.datasets import fetch_reference, fetch_map_info, fetch_collection
 
 
 def test_fetch_reference_parcellated_returns_finite_dataframe():
@@ -43,12 +43,6 @@ def test_fetch_map_info_returns_metadata_table():
     assert isinstance(meta, pd.DataFrame)
     assert meta.shape[0] > 0
     assert "tracer" in meta.columns
-
-
-def test_fetch_metadata_deprecated_alias_forwards_verbose():
-    meta = fetch_metadata("pet", verbose=False)
-    assert isinstance(meta, pd.DataFrame)
-    assert meta.shape[0] > 0
 
 
 def test_fetch_collection_all_returns_map_table():

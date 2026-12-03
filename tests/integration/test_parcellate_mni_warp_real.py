@@ -17,7 +17,7 @@ def pet_2009c():
 
 
 def _parc(space):
-    parc = fetch_parcellation("Schaefer200Parcels7Networks", return_parcellation_only=True, verbose=False)
+    parc = fetch_parcellation("Schaefer200Parcels7Networks", verbose=False)
     parc.set_active_space(space)
     return parc
 

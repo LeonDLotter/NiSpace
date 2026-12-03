@@ -154,7 +154,7 @@ def test_parcel_shape_surface_and_area_availability(dk):
 def test_parcel_shape_bilateral_pools_hemispheres(space):
     full = fetch_parcellation("DesikanKilliany", verbose=False)
     full.set_active_space(space)
-    bil = fetch_parcellation("DesikanKilliany", hemi=["L", "R"], return_dist_mat=False,
+    bil = fetch_parcellation("DesikanKilliany", hemi=["L", "R"], load_dist_mat=False,
                              verbose=False)
     bil.make_bilateral()
     bil.set_active_space(space)
@@ -286,7 +286,7 @@ def test_z_axis_names_match_fetch_axes(rng):
 def test_z_axis_bilateral_parcellation_object(rng):
     """Regression: z= TPM names had their own code path that ignored `bilateral` (fetched the
     L+R table for a bilateral parcellation). All named z axes now go through build_axes."""
-    parc = fetch_parcellation("DesikanKilliany", hemi=["L", "R"], return_dist_mat=False,
+    parc = fetch_parcellation("DesikanKilliany", hemi=["L", "R"], load_dist_mat=False,
                               verbose=False)
     parc.make_bilateral()
     space_before = parc._space

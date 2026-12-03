@@ -37,7 +37,6 @@ API Reference
    fetch_reference
    fetch_collection
    apply_collection
-   fetch_metadata
    fetch_map_info
    fetch_axes
    fetch_plot

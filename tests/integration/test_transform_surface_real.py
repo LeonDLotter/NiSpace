@@ -84,7 +84,7 @@ def test_surf_to_surf_matches_workbench(tmp_path, sf, df, st, dt, hemi):
 
 def test_surf_to_surf_gifti_label_parcellation_roundtrip_structure():
     from nispace.datasets import fetch_parcellation
-    parc = fetch_parcellation("Schaefer200Parcels7Networks", return_parcellation_only=True)
+    parc = fetch_parcellation("Schaefer200Parcels7Networks")
     parc.set_active_space("fsLR")
     imgs = parc._image_obj
     out = surf_to_surf(imgs, "fsLR", "fsaverage", den_to="41k", method="nearest", verbose=False)

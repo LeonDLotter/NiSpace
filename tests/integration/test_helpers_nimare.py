@@ -109,7 +109,7 @@ def test_nimare_colocalization_inherits_n_perm_from_nimare_nulls(ale_result):
         nimare_nulls=nulls, seed=0, plot=False, verbose=False,
     )
     _, null_colocs = nsp.get_colocalizations(
-        get_nulls=True, nulls_permute_what="ymaps", verbose=False
+        return_nulls=True, nulls_permute_what="ymaps", verbose=False
     )
     assert next(iter(null_colocs.values())).shape[1] == 7
 
@@ -204,7 +204,7 @@ def test_reporting_baseline_concentrated_in_one_parcel_drives_nulls(ale_result, 
     from nispace.datasets import fetch_parcellation
 
     mask_img = ale_result.estimator.masker.mask_img
-    parc = fetch_parcellation("Yan100", return_parcellation_only=True, verbose=False)
+    parc = fetch_parcellation("Yan100", verbose=False)
     mni_spaces = [s for s in parc.spaces if "mni" in s.lower()]
     space = next((s for s in mni_spaces if "lin6" in s.lower()), mni_spaces[0])
     parc_arr = resample_img(

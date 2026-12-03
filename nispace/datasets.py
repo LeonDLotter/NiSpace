@@ -12,10 +12,9 @@ lgr = logging.getLogger(__name__)
 from . import __version__, __commit__
 from .core.constants import _PARC_DEFAULT, _SPACE_DEFAULT_VOL, _SPACE_DEFAULT_SURF
 from .stats.misc import zscore_df
-from .utils.utils import _rm_ext, set_log, merge_parcellations
+from .utils.utils import _rm_ext, set_log
 from .utils.utils_datasets import get_file
-from .io import read_json, write_json, load_img, load_distmat, load_spinmat, load_labels
-from .nulls import _img_density_for_neuromaps
+from .io import read_json, write_json
 
 # Set the default nispace data directory environment variable (without overriding a user-set value)
 os.environ.setdefault('NISPACE_DATA_DIR', str(Path.home() / "nispace-data"))
@@ -26,27 +25,6 @@ template_lib = read_json(datalib_dir / "template.json")
 parcellation_lib = read_json(datalib_dir / "parcellation.json")
 example_lib = read_json(datalib_dir / "example.json")
 
-# ==================================================================================================
-# DEPRECATION MESSAGE STRINGS
-# ==================================================================================================
-
-_DEPR_NISPACE_DATA_DIR = (
-    "The 'nispace_data_dir' parameter is deprecated and will be removed in the first non-dev release. "
-    "Please use the NISPACE_DATA_DIR environment variable instead."
-)
-_DEPR_FETCH_PARC_LEGACY = (
-    "Passing 'space=' to fetch_parcellation() and receiving individual arrays is deprecated "
-    "and will be removed in the first non-dev release. "
-    "Use return_parcellation_only=True (or omit space=) to get a Parcellation object, "
-    "then call .get_image(), .get_dist_mat(), etc. as needed."
-)
-_DEPR_COMBINED_PARC_NAME = (
-    "Combined parcellation '{old}' uses a deprecated naming format "
-    "(concatenated or space-separated). "
-    "Use the '+' separator or a tuple instead: '{new}'. "
-    "Support for the old format will be removed in the first non-dev release."
-)
-
 def keys2list(dct):
     """Return `dct`'s keys as a list."""
     return list(dct.keys())
@@ -55,12 +33,10 @@ def keys2str(dct, sep=", "):
     """Return `dct`'s keys joined into a single string, separated by `sep`."""
     return sep.join(list(dct.keys()))
 
-# TODO (first non-dev release): remove nispace_data_dir parameter from all fetch_* functions and delete _resolve_nispace_data_dir()
-def _resolve_nispace_data_dir(nispace_data_dir):
-    if nispace_data_dir is not None:
-        lgr.warning(_DEPR_NISPACE_DATA_DIR)
-        os.environ["NISPACE_DATA_DIR"] = str(nispace_data_dir)
-    return os.getenv('NISPACE_DATA_DIR')
+def _nispace_data_dir():
+    """The NiSpace data directory: the ``NISPACE_DATA_DIR`` environment variable
+    (default ``~/nispace-data``, set at import)."""
+    return os.getenv("NISPACE_DATA_DIR")
 
 # EMPTY NISPACE DATA DIR ===========================================================================
 
@@ -98,7 +74,6 @@ def fetch_template(template: str = _SPACE_DEFAULT_VOL,
                    desc: str = None,
                    #parcellation: str = None,
                    hemi: Union[List[str], str] = ["L", "R"],
-                   nispace_data_dir: Union[str,Path] = None,
                    overwrite: bool = False,
                    check_file_hash: bool = True,
                    verbose: bool = True):
@@ -122,8 +97,6 @@ def fetch_template(template: str = _SPACE_DEFAULT_VOL,
     hemi : list of str, optional
         The hemispheres to fetch. Default is ["L", "R"].
         
-    nispace_data_dir : str orPath, optional
-        The directory containing the NiSpace data. Default is None.
 
     overwrite : bool, default False
         Re-download the template even if already cached locally.
@@ -146,7 +119,7 @@ def fetch_template(template: str = _SPACE_DEFAULT_VOL,
     if template not in template_lib:
         raise ValueError(f"Template '{template}' not found. Available: {keys2str(template_lib)}")
     
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
 
     # paths
     base_dir =Path(nispace_data_dir) / "template" / template
@@ -235,7 +208,8 @@ def _check_parcellation(parcellation, force_list: bool = False, force_str: bool 
     - Single name string: ``"Schaefer100"`` or ``"Schaefer100Parcels7Networks"``
     - "+" combined string: ``"Schaefer100+TianS1"`` — preferred new format
     - Tuple of two names: ``("Schaefer100", "TianS1")`` — converted to "+" form
-    - Concatenated string: ``"Schaefer100TianS1"`` — deprecated, use "+" form instead
+    - Concatenated string (``"Schaefer100TianS1"``): not accepted (removed in 0.1.0); raises a
+      ValueError that names the "+" form
     """
 
     # 0a. Accept tuple/list → convert to "+" string
@@ -312,7 +286,7 @@ def _check_parcellation(parcellation, force_list: bool = False, force_str: bool 
             return "+".join(parc)
         return parc
 
-    # (3) Partial match — old concatenated or space-separated combined form (deprecated)
+    # (3) Partial match: single parcellations only; concatenated combined names are an error
     if parc is None:
         # get a list of potential partial matches; skip combined-alias keys (their resolved alias
         # is not itself a library entry, so they would pollute de-nesting in step 3b)
@@ -346,10 +320,12 @@ def _check_parcellation(parcellation, force_list: bool = False, force_str: bool 
         # (3d) 2 matches found: check if they are cortex-subcortex combinations
         else:
             parc = _check_cortex_subcortex(parc_matches)
-        # Deprecation: combined name resolved via old concatenated/space-separated form
-        # TODO (first non-dev release): remove partial-match resolution for combined names
+        # combined names need "+" (or a tuple); the old concatenated/space-separated form was
+        # removed in 0.1.0
         if isinstance(parc, list):
-            lgr.warning(_DEPR_COMBINED_PARC_NAME.format(old=parcellation, new="+".join(parc)))
+            lgr.critical_raise(
+                f"Combined parcellation '{parcellation}': join the names with '+' or pass a tuple, "
+                f"e.g. '{'+'.join(parc)}'.", ValueError)
 
     # output format
     if force_list and not force_str and isinstance(parc, str):
@@ -363,22 +339,13 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
                        space: str = None,
                        hemi: Union[List[str], str] = ["L", "R"],
                        bilateral: bool = False,
-                       return_parcellation_only: bool = False,
-                       # TODO (first non-dev release): remove all return_* kwargs and legacy space= array-return path; keep return_parcellation_only only
-                       return_labels: bool = True,
-                       return_space: bool = False,
-                       return_resolution: bool = False,
-                       return_symmetric: bool = False,
-                       return_dist_mat: bool = False,
-                       return_spin_mat: bool = False,
-                       return_loaded: bool = True,
-                       nispace_data_dir: Union[str,Path] = None,
+                       load_dist_mat: bool = False,
+                       load_spin_mat: bool = False,
                        overwrite: bool = False,
                        check_file_hash: bool = True,
                        verbose: bool = True):
     """
-    Fetch a parcellation, as a :class:`~nispace.core.parcellation.Parcellation`
-    object (preferred) or, in legacy mode, as individual loaded arrays/paths.
+    Fetch a parcellation as a :class:`~nispace.core.parcellation.Parcellation` object.
 
     Parameters
     ----------
@@ -387,28 +354,17 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
         cortex+subcortex name (e.g. ``"Schaefer100+TianS1"``), or a tuple of two
         such names.
     space : str, optional
-        Template space to fetch/activate (e.g. ``"MNI152NLin6Asym"``, ``"fsLR"``).
-        If ``None`` (default), no space is activated up front — a
-        :class:`Parcellation` is returned lazily configured to load spaces on
-        demand, and `return_parcellation_only` is implied.
+        Template space to activate (e.g. ``"MNI152NLin6Asym"``, ``"fsLR"``). If
+        ``None`` (default), no space is activated: spaces are loaded on demand.
     hemi : str or list of str, default ["L", "R"]
         Hemisphere(s) to restrict to (surface spaces only). A single hemisphere
-        triggers :meth:`Parcellation.select_hemi` on the returned object (new path).
+        triggers :meth:`Parcellation.select_hemi` on the returned object.
     bilateral : bool, default False
         If True, call :meth:`Parcellation.make_bilateral` on the returned object
-        (new path only; requires a symmetric parcellation).
-    return_parcellation_only : bool, default False
-        If True (or if `space` is None), return a :class:`Parcellation` object
-        instead of individual arrays. This is the preferred, non-deprecated mode.
-    return_labels, return_space, return_resolution, return_symmetric, return_dist_mat, return_spin_mat : bool
-        Legacy mode only (ignored when a `Parcellation` object is returned):
-        which additional pieces of information to include in the output tuple.
-        `return_labels` defaults to True; the rest default to False.
-    return_loaded : bool, default True
-        Legacy mode only: whether to return loaded objects (nifti/gifti images,
-        label lists, arrays) instead of file paths.
-    nispace_data_dir : str or Path, optional
-        Deprecated; use the ``NISPACE_DATA_DIR`` environment variable instead.
+        (requires a symmetric parcellation).
+    load_dist_mat, load_spin_mat : bool, default False
+        Load the distance / spin-rotation matrices right away. Otherwise they are
+        loaded on first use (spin matrices can be several GB).
     overwrite : bool, default False
         Re-download files even if already cached locally.
     check_file_hash : bool, default True
@@ -419,244 +375,48 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
     Returns
     -------
     Parcellation
-        If `space` is None or `return_parcellation_only=True` (the preferred path).
-    object or tuple
-        Legacy path only (deprecated): a single value if only one `return_*` flag
-        is set, otherwise a tuple in the order parc/label/space/res/sym/distmat/spinmat
-        (only including the requested ones); for a cortex+subcortex `parcellation`,
-        the two are merged (with `distmat`/`spinmat` returned as None, not yet
-        supported for merged parcellations).
+        Use its ``get_image()``, ``get_labels()``, ``get_dist_mat()`` etc. methods to
+        access images, labels and matrices.
 
     Notes
     -----
-    The legacy array-returning path (triggered when `space` is given explicitly
-    and `return_parcellation_only=False`) is deprecated and will be removed in the
-    first non-dev release. Prefer omitting `space` (or passing
-    `return_parcellation_only=True`) and using the returned `Parcellation`
-    object's `get_image()`/`get_dist_mat()`/etc. methods instead.
+    .. versionchanged:: 0.1.0
+       Always returns a ``Parcellation`` object. The array-returning mode
+       (``return_labels``, ``return_space``, ``return_resolution``,
+       ``return_symmetric``, ``return_loaded``) and ``return_parcellation_only``
+       were removed; ``return_dist_mat``/``return_spin_mat`` were renamed to
+       ``load_dist_mat``/``load_spin_mat``.
     """
     verbose = set_log(lgr, verbose)
-    
+    from .core.parcellation import Parcellation
+
     # check parcellation and return correct name or list of two names
     parc = _check_parcellation(parcellation)
-    # if list, we need to merge parcellation and associated data , so we need to load stuff
-    return_loaded = True if isinstance(parc, str) else return_loaded
-    
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    lib_entry = ([parcellation_lib[parc[0]], parcellation_lib[parc[1]]] if isinstance(parc, list)
+                 else parcellation_lib[parc])
+    parc_obj = Parcellation.from_nispace_library(
+        parc,
+        lib_entry,
+        _nispace_data_dir(),
+        load_dist_mat=load_dist_mat,
+        load_spin_mat=load_spin_mat,
+        overwrite=overwrite,
+        check_file_hash=check_file_hash,
+        verbose=verbose,
+    )
+    if bilateral:
+        parc_obj.make_bilateral()
+    # hemisphere selection: normalise hemi arg and call select_hemi if single hemi
+    _hemi_set = set([hemi] if isinstance(hemi, str) else list(hemi))
+    if not _hemi_set >= {"L", "R"}:
+        h = next(iter(_hemi_set), None)
+        if h in ("L", "R"):
+            parc_obj.select_hemi(h, verbose=verbose)
+    # activate the requested space if one was given
+    if space is not None:
+        parc_obj.set_active_space(space)
+    return parc_obj
 
-    # function to load individual parcellation and associated data
-    def load_parc(p, space=space, hemi=hemi, return_labels=return_labels, return_space=return_space,
-                  return_resolution=return_resolution, return_symmetric=return_symmetric,
-                  return_dist_mat=return_dist_mat, return_spin_mat=return_spin_mat, return_loaded=return_loaded,
-                  nispace_data_dir=nispace_data_dir, overwrite=overwrite, check_file_hash=check_file_hash):
-        
-        # Check space — filter to actual space entries (dicts with "map" key)
-        _avail_spaces = {k: v for k, v in parcellation_lib[p].items() if isinstance(v, dict) and "map" in v}
-        if space is None:
-            space = next(iter(_avail_spaces))
-        else:
-            if space not in _avail_spaces:
-                lgr.critical_raise(f"Space '{space}' not found for parcellation '{p}'.\n"
-                                   f"Available: {', '.join(_avail_spaces)}",
-                                   ValueError)
-        
-        # data directory
-        base_dir =Path(nispace_data_dir) / "parcellation" / p / space
-        
-        # Symmetry
-        symmetric = parcellation_lib[p].get("symmetric", parcellation_lib[p][space].get("symmetric", True))
-        
-        # LOAD
-        _level = parcellation_lib[p].get("level") or parcellation_lib[p][space].get("level", "")
-        _doi = parcellation_lib[p].get("citation", {}).get("doi", "")
-        lgr.info(
-            f"Loading {_level} parcellation '{p}' in '{space}' space."
-            + (f" DOI: {_doi}" if _doi else "")
-        )
-        
-        # get kwargs
-        get_file_kwargs = dict(overwrite=overwrite, hash_check=check_file_hash)
-        
-        # volume
-        if "mni" in space.lower():
-
-            # get files
-            parcellation_file = get_file(
-                base_dir / f"parc-{p}_space-{space}.%s", **parcellation_lib[p][space]["map"],
-                **get_file_kwargs,
-            )
-            if return_labels:
-                label_file = get_file(
-                    base_dir / f"parc-{p}_space-{space}.label.txt", **parcellation_lib[p][space]["label"],
-                    **get_file_kwargs,
-                )
-            if return_dist_mat:
-                distmat_file = get_file(
-                    base_dir / f"parc-{p}_space-{space}.dist.csv.gz", **parcellation_lib[p][space]["distmat"],
-                    **get_file_kwargs,
-                )
-            if return_spin_mat:
-                spinmat_file = None  # spin tests not available for volumetric parcellations
-        
-        # surface
-        else:
-            
-            # check hemis
-            if isinstance(hemi, str):
-                hemi = [hemi]
-            if hemi not in [["L"], ["R"], ["L", "R"]]:
-                raise ValueError(f"hemi = '{hemi}' not defined. Choose one of 'L', 'R', or ['L', 'R']!")
-
-            # get files
-            parcellation_file, label_file, distmat_file, spinmat_file = (), (), (), ()
-            for h in hemi:
-                parcellation_file += get_file(
-                    base_dir / f"parc-{p}_space-{space}_hemi-{h}.%s", **parcellation_lib[p][space]["map"][h],
-                    **get_file_kwargs,
-                ),
-                if return_labels:
-                    label_file += get_file(
-                        base_dir / f"parc-{p}_space-{space}_hemi-{h}.label.txt", **parcellation_lib[p][space]["label"][h],
-                        **get_file_kwargs,
-                    ),
-                if return_dist_mat:
-                    if "fslr" in space.lower():
-                        lgr.warning("Distance matrices for fslr spaces are currently not available. Returning None.")
-                        distmat_file += None,
-                    else:
-                        distmat_file += get_file(
-                            base_dir / f"parc-{p}_space-{space}_hemi-{h}.dist.csv.gz", **parcellation_lib[p][space]["distmat"][h],
-                            **get_file_kwargs,
-                        ),
-                if return_spin_mat:
-                    if "spinmat" in parcellation_lib[p][space]:
-                        spinmat_file += get_file(
-                            base_dir / f"parc-{p}_space-{space}_hemi-{h}.spin.npy", **parcellation_lib[p][space]["spinmat"][h],
-                            **get_file_kwargs,
-                        ),
-                    else:
-                        spinmat_file += None,
-            if return_spin_mat and "spinmat" not in parcellation_lib[p][space]:
-                lgr.info(f"No pre-computed spin matrix available for '{p}' in '{space}' space.")
-            if len(parcellation_file) == 1:
-                parcellation_file = parcellation_file[0]
-                if return_labels:
-                    label_file = label_file[0]
-                if return_dist_mat:
-                    distmat_file = distmat_file[0]
-                if return_spin_mat:
-                    spinmat_file = spinmat_file[0]
-            
-        # return      
-        
-        # build output
-        out = {}
-        # parc
-        out["parc"] = load_img(parcellation_file) if return_loaded else parcellation_file
-        # label
-        if return_labels:
-            out["label"] = load_labels(label_file) if return_loaded else label_file
-        # space
-        if return_space:
-            out["space"] = space
-        # res
-        if return_resolution:
-            out["res"] = _img_density_for_neuromaps(load_img(parcellation_file))
-        # symmetric
-        if return_symmetric:
-            out["sym"] = symmetric
-        # distmat
-        if return_dist_mat:
-            out["distmat"] = load_distmat(distmat_file) if return_loaded else distmat_file
-        # spinmat
-        if return_spin_mat:
-            out["spinmat"] = load_spinmat(spinmat_file) if return_loaded else spinmat_file
-
-        return out
-    
-    # ---- NEW PATH: space=None OR return_parcellation_only=True → Parcellation object ----
-    if space is None or return_parcellation_only:
-        from .core.parcellation import Parcellation
-        if isinstance(parc, list):
-            parc_obj = Parcellation.from_nispace_library(
-                parc,
-                [parcellation_lib[parc[0]], parcellation_lib[parc[1]]],
-                nispace_data_dir,
-                load_dist_mat=return_dist_mat,
-                load_spin_mat=return_spin_mat,
-                overwrite=overwrite,
-                check_file_hash=check_file_hash,
-                verbose=verbose,
-            )
-        else:
-            parc_obj = Parcellation.from_nispace_library(
-                parc,
-                parcellation_lib[parc],
-                nispace_data_dir,
-                load_dist_mat=return_dist_mat,
-                load_spin_mat=return_spin_mat,
-                overwrite=overwrite,
-                check_file_hash=check_file_hash,
-                verbose=verbose,
-            )
-        if bilateral:
-            parc_obj.make_bilateral()
-        # hemisphere selection: normalise hemi arg and call select_hemi if single hemi
-        _hemi_set = set([hemi] if isinstance(hemi, str) else list(hemi))
-        if not _hemi_set >= {"L", "R"}:
-            h = next(iter(_hemi_set), None)
-            if h in ("L", "R"):
-                parc_obj.select_hemi(h, verbose=verbose)
-        # activate the requested space if one was given
-        if space is not None:
-            parc_obj.set_active_space(space)
-        return parc_obj
-
-    # ---- LEGACY PATH: space explicitly given and return_parcellation_only=False ----
-    # TODO (first non-dev release): remove this array-return path (see signature TODO)
-    lgr.warning(_DEPR_FETCH_PARC_LEGACY)
-    # run load_parc for a single parcellation
-    if isinstance(parc, str):
-        out = load_parc(parc)
-        if len(out) == 1:
-            return list(out.values())[0]
-        else:
-            return tuple(out.values())
-
-    # run load_parc for 2 parcellations
-    out_cortex = load_parc(parc[0])
-    out_subcortex = load_parc(parc[1])
-    lgr.info(f"Merging to cortex-subcortex parcellation '{parc[0]}+{parc[1]}'.")
-        
-    # now, we will have to combine the data
-    out = {}
-    # combine parcellations
-    out["parc"] = merge_parcellations([out_cortex["parc"], out_subcortex["parc"]], quick=True)#[0]
-    # label
-    if return_labels:
-        out["label"] = out_cortex["label"] + out_subcortex["label"]
-    # space
-    if return_space:
-        out["space"] = out_cortex["space"]
-    # res
-    if return_resolution:
-        out["res"] = out_cortex["res"]
-    # symmetric
-    if return_symmetric:
-        out["sym"] = True if out_cortex["sym"] and out_subcortex["sym"] else False
-    # distmat
-    if return_dist_mat:
-        lgr.info("Distance matrices for merged parcellations are currently not available. Returning None.")
-        out["distmat"] = None
-    # spinmat
-    if return_spin_mat:
-        out["spinmat"] = None
-
-    # return
-    if len(out) == 1:
-        return list(out.values())[0]
-    else:
-        return tuple(out.values())
 
 def fetch_collection(collection: Union[str,Path, np.ndarray, pd.DataFrame, pd.Series, list],
                      dataset: str = None,
@@ -667,7 +427,6 @@ def fetch_collection(collection: Union[str,Path, np.ndarray, pd.DataFrame, pd.Se
                      set_top_n: int = None,
                      set_specificity: float = None,
                      return_maps: bool = False,
-                     nispace_data_dir: Union[str,Path] = None,
                      overwrite: bool = False,
                      check_file_hash: bool = True,
                      verbose: bool = True):
@@ -714,8 +473,6 @@ def fetch_collection(collection: Union[str,Path, np.ndarray, pd.DataFrame, pd.Se
     return_maps : bool, default False
         If True, return a tuple ``(collection_df, maps_avail)`` where ``maps_avail`` is
         the deduplicated list of map IDs after all filters.
-    nispace_data_dir : str or Path, optional
-        Override the NiSpace data directory (default: ``$NISPACE_DATA_DIR``).
     overwrite : bool, default False
         Re-download the collection file even if it is already cached.
     check_file_hash : bool, default True
@@ -742,7 +499,7 @@ def fetch_collection(collection: Union[str,Path, np.ndarray, pd.DataFrame, pd.Se
                                ValueError)
         else:
             
-            nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+            nispace_data_dir = _nispace_data_dir()
             
             # base dir
             base_dir =Path(nispace_data_dir) / "reference" / dataset
@@ -1251,7 +1008,6 @@ def fetch_reference(dataset: str,
                     print_references: bool = True,
                     osf_config_file: str = None,
                     github_config_file: str = None,
-                    nispace_data_dir: Union[str,Path] = None,
                     overwrite: bool = False,
                     check_file_hash: bool = True,
                     verbose: bool = True):
@@ -1336,8 +1092,6 @@ def fetch_reference(dataset: str,
     github_config_file : str, optional
         Path to a GitHub credentials config file, required to access private maps
         hosted on the private NiSpace-data GitHub repo.
-    nispace_data_dir : str or Path, optional
-        Deprecated; use the ``NISPACE_DATA_DIR`` environment variable instead.
     overwrite : bool, default False
         Re-download files even if already cached locally.
     check_file_hash : bool, default True
@@ -1393,7 +1147,7 @@ def fetch_reference(dataset: str,
                            TypeError)
     lgr.info(f"Loading {dataset} maps.")
 
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
 
     # base dir
     base_dir =Path(nispace_data_dir) / "reference" / dataset
@@ -1730,7 +1484,7 @@ def fetch_axes(parcellation,
     elif isinstance(parcellation, str) and \
             _check_parcellation(parcellation, raise_not_found=False) is not None:
         parc = fetch_parcellation(parcellation, hemi=hemi if hemi is not None else ["L", "R"],
-                                  return_dist_mat=False, verbose=verbose)
+                                  load_dist_mat=False, verbose=verbose)
     else:
         lgr.critical_raise(
             f"'parcellation' must be an integrated parcellation name or a Parcellation object "
@@ -1744,7 +1498,6 @@ def fetch_map_info(dataset: str,
                    maps: Union[str, list] = None,
                    overwrite: bool = False,
                    check_file_hash: bool = True,
-                   nispace_data_dir: Union[str,Path] = None,
                    verbose: bool = True):
     """
     Fetch a dataset's per-map metadata table (e.g. sample size, tracer, condition).
@@ -1759,8 +1512,6 @@ def fetch_map_info(dataset: str,
         Re-download the metadata file even if already cached locally.
     check_file_hash : bool, default True
         Verify the SHA-256 hash of the cached file against the known reference hash.
-    nispace_data_dir : str or Path, optional
-        Deprecated; use the ``NISPACE_DATA_DIR`` environment variable instead.
     verbose : bool, default True
         Print progress messages.
 
@@ -1780,7 +1531,7 @@ def fetch_map_info(dataset: str,
     if "metadata" not in reference_lib[dataset]:
         return None
 
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
     base_dir =Path(nispace_data_dir) / "reference" / dataset
 
     lgr.info(f"Fetching map info for dataset '{dataset}'.")
@@ -1800,25 +1551,12 @@ def fetch_map_info(dataset: str,
     return meta
 
 
-def fetch_metadata(dataset: str,
-                   maps: Union[str, list] = None,
-                   collection: str = None,
-                   overwrite: bool = False,
-                   check_file_hash: bool = True,
-                   nispace_data_dir: Union[str,Path] = None,
-                   verbose: bool = True):
-    """Deprecated alias for fetch_map_info()."""
-    return fetch_map_info(dataset, maps=maps, overwrite=overwrite,
-                          check_file_hash=check_file_hash, nispace_data_dir=nispace_data_dir,
-                          verbose=verbose)
-
 
 # EXAMPLE DATA =====================================================================================
  
 def fetch_example(example: str,
                   parcellation: str = None,
                   return_associated_data: bool = True,
-                  nispace_data_dir: Union[str,Path] = None,
                   overwrite: bool = False,
                   check_file_hash: bool = True,
                   verbose: bool = True):
@@ -1835,8 +1573,6 @@ def fetch_example(example: str,
     return_associated_data : bool, default True
         If True and the example has associated subject-level info (e.g. group,
         age, sex), also return it as a second DataFrame.
-    nispace_data_dir : str or Path, optional
-        Deprecated; use the ``NISPACE_DATA_DIR`` environment variable instead.
     overwrite : bool, default False
         Re-download files even if already cached locally.
     check_file_hash : bool, default True
@@ -1860,7 +1596,7 @@ def fetch_example(example: str,
     """
     verbose = set_log(lgr, verbose)
 
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
 
     # base dir
     base_dir =Path(nispace_data_dir) / "example"
@@ -1918,7 +1654,6 @@ def fetch_plot(
     name: str,
     kind: str = None,
     display: bool = False,
-    nispace_data_dir: Union[str, Path] = None,
     overwrite: bool = False,
     check_file_hash: bool = True,
     verbose: bool = True,
@@ -1935,8 +1670,6 @@ def fetch_plot(
         If ``None`` (default), both libraries are searched automatically.
     display : bool
         If ``True``, display the image inline (Jupyter / IPython).
-    nispace_data_dir : str or Path, optional
-        Override the NiSpace data directory (deprecated; use NISPACE_DATA_DIR).
     overwrite : bool
         Re-download even if the local file already exists.
     check_file_hash : bool
@@ -1950,7 +1683,7 @@ def fetch_plot(
         Local path to the downloaded PNG file.
     """
     verbose = set_log(lgr, verbose)
-    nispace_data_dir = _resolve_nispace_data_dir(nispace_data_dir)
+    nispace_data_dir = _nispace_data_dir()
 
     def _resolve(lib, name, is_parc):
         entry = lib.get(name, {})

@@ -523,7 +523,7 @@ def _gen_datasets(ref_lib):
         "   Many of the datasets below are subject to attribution licenses. "
         "When fetching data via the API, ``NiSpace`` prints all required citations "
         "to the terminal. If you use multiple maps, **all** associated DOIs must be "
-        "cited — use :func:`nispace.datasets.fetch_metadata` for per-map details."
+        "cited — use :func:`nispace.datasets.fetch_map_info` for per-map details."
     )
     lines.append("")
 
@@ -574,7 +574,7 @@ def _gen_datasets(ref_lib):
     lines.extend(_raw_html(_html_table(headers, ov_rows).splitlines()))
     lines.append("")
     lines.append(
-        "See :func:`nispace.datasets.fetch_metadata` to retrieve detailed per-map "
+        "See :func:`nispace.datasets.fetch_map_info` to retrieve detailed per-map "
         "metadata (tracers, publications, licenses) for datasets that carry it (e.g. ``pet``)."
     )
     lines.append("")

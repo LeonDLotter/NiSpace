@@ -943,7 +943,7 @@ def null_maps_from_nimare(
         from ..datasets import fetch_parcellation
         lgr.info(f"Fetching parcellation '{parcellation}' for null map generation.")
         parc_obj = fetch_parcellation(
-            parcellation, return_parcellation_only=True, verbose=verbose
+            parcellation, verbose=verbose
         )
     elif isinstance(parcellation, _Parcellation):
         parc_obj = parcellation

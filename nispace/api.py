@@ -704,8 +704,8 @@ class NiSpace:
                     parc_obj = fetch_parcellation(
                         parcellation=parc_integrated,
                         hemi=self._parc["hemi"],
-                        return_dist_mat=self._load_dist_mat,
-                        return_spin_mat=self._load_spin_mat,
+                        load_dist_mat=self._load_dist_mat,
+                        load_spin_mat=self._load_spin_mat,
                         verbose=verbose,
                     )
             # already-constructed Parcellation object (e.g. after make_bilateral()): work on a
@@ -5668,7 +5668,7 @@ class NiSpace:
                     with _quiet():
                         _raw = self.get_colocalizations(
                             **get_kwargs, force_dict=True,
-                            get_nulls=True, nulls_permute_what=permute_what,
+                            return_nulls=True, nulls_permute_what=permute_what,
                         )
                     _, nulls_dict = _raw if isinstance(_raw, tuple) else (_raw, None)
                     if nulls_dict is None:
@@ -5695,7 +5695,7 @@ class NiSpace:
                     coloc_dicts = self.get_colocalizations(
                         **get_kwargs,
                         force_dict=True,
-                        get_nulls=plot_nulls,
+                        return_nulls=plot_nulls,
                         nulls_permute_what=permute_what,
                     )
                 if isinstance(coloc_dicts, tuple):
@@ -5719,7 +5719,7 @@ class NiSpace:
             if nulls_dict:
                 if not isinstance(nulls_dict, dict):
                     lgr.error("Provide null colocalizations as dict as returned by NiSpace."
-                              "get_colocalizations(force_dict=True, get_nulls=True)!")
+                              "get_colocalizations(force_dict=True, return_nulls=True)!")
                     nulls_dict = None
         
         # pairs mode: replace N×N coloc dict with (N, 1) diagonal view for plotting
@@ -6257,7 +6257,7 @@ class NiSpace:
     def get_colocalizations(self, method=None, stats=None,
                             X_reduction=None, Y_transform=None, xsea=None,
                             normalized=False, perm=None,
-                            get_nulls=False, nulls_permute_what=None, pooled_p=None,
+                            return_nulls=False, nulls_permute_what=None, pooled_p=None,
                             maps_method=None, force_dict=False, verbose=None, copy=True):
         """
         Retrieve a stored :meth:`colocalize` result (or, with
@@ -6284,14 +6284,17 @@ class NiSpace:
             computed against; see :meth:`permute`. Only relevant with
             ``normalized=True``. Defaults to the last-used value. The generic
             ``"maps"`` resolves as in :meth:`get_p_values`.
-        get_nulls : bool, default False
+        return_nulls : bool, default False
             Also return the null colocalization distributions alongside the
             observed statistics, as a ``(colocalizations, nulls)`` tuple.
             Requires ``nulls_permute_what`` to identify which permutation's
             nulls to fetch.
+
+            .. versionchanged:: 0.1.0
+               Renamed from ``get_nulls``.
         nulls_permute_what : str, optional
             Which permutation's null distributions to fetch when
-            ``get_nulls=True`` (e.g. ``"xmaps"``, ``"groups"``, ``"sets"``,
+            ``return_nulls=True`` (e.g. ``"xmaps"``, ``"groups"``, ``"sets"``,
             ``"pairs"``; see :meth:`permute`'s ``what`` argument). The generic
             ``"maps"`` resolves as in :meth:`get_p_values`.
         pooled_p : bool or str, optional
@@ -6315,7 +6318,7 @@ class NiSpace:
         pandas.DataFrame or dict of pandas.DataFrame, or a tuple thereof
             A dict of ``{stat: DataFrame}`` if more than one ``stats`` entry is
             retrieved or ``force_dict=True``, otherwise a single DataFrame.
-            If ``get_nulls=True``, a ``(colocalizations, nulls)`` tuple is
+            If ``return_nulls=True``, a ``(colocalizations, nulls)`` tuple is
             returned instead. See :meth:`colocalize`'s Returns section --
             ``"rho"`` (pearson/spearman/partial*) is on the Fisher-z scale by
             default (that call's ``r_to_z``, not re-resolved here), same key
@@ -6397,11 +6400,11 @@ class NiSpace:
                                            KeyError)
                 out[stat] = self._colocs[coloc_str].copy() if copy else self._colocs[coloc_str]
         
-            if get_nulls and nulls_permute_what is None:
-                lgr.error("If 'get_nulls' is True, 'nulls_permute_what' must not be None!")
-                get_nulls = False
+            if return_nulls and nulls_permute_what is None:
+                lgr.error("If 'return_nulls' is True, 'nulls_permute_what' must not be None!")
+                return_nulls = False
 
-            if get_nulls:
+            if return_nulls:
                 pooled_p = self._resolve_pooled_p(pooled_p, method, nulls_permute_what, xsea,
                                                   X_reduction, Y_transform, maps_method=maps_method)
                 nulls_permute_what = self._resolve_permute_what(
@@ -6411,7 +6414,7 @@ class NiSpace:
                 if nulls_permute_what not in ["groups", "groupsxmaps", "groupssets",
                                               "xmaps", "ymaps", "xymaps", "ymapssets",
                                               "sets", "pairs"]:
-                    lgr.critical_raise("If 'get_nulls' is True, 'nulls_permute_what' must be one of "
+                    lgr.critical_raise("If 'return_nulls' is True, 'nulls_permute_what' must be one of "
                                        "{'groups', '{x|y|xy}maps', 'sets', 'pairs'}!",
                                        ValueError)
                 out_null = None
@@ -6495,7 +6498,7 @@ class NiSpace:
             string = print_arg_pairs(method=method, xsea=xsea, X_reduction=X_reduction, 
                                      Y_transform=Y_transform)
             lgr.info(f"Returning colocalizations: \n{string}")
-            return (out, out_null) if get_nulls else out  
+            return (out, out_null) if return_nulls else out  
     
     # ----------------------------------------------------------------------------------------------
     
@@ -6662,7 +6665,7 @@ class NiSpace:
         ----------
         **kwargs
             Forwarded to :meth:`get_colocalizations` (``method``, ``stats``,
-            ``X_reduction``, ``Y_transform``, ``xsea``, ``perm``, ``get_nulls``,
+            ``X_reduction``, ``Y_transform``, ``xsea``, ``perm``, ``return_nulls``,
             ``nulls_permute_what``, ``pooled_p``, ``force_dict``, ``verbose``).
 
         Returns
