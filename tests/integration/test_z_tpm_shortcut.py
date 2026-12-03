@@ -21,6 +21,7 @@ case below -- which broke during development of the fast path.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import nispace.datasets as ds_mod
@@ -133,15 +134,38 @@ def test_fallback_path_resamples_to_custom_surface_parcellation(rng):
     assert np.isfinite(Z.values).all()
 
 
-def test_mixed_shortcut_list_raises(rng):
-    """Named axes and other inputs (here: a would-be image path) can't be mixed in one
-    z list -- raised explicitly instead of falling through to parcellate_data, which used
-    to fail with a confusing FileNotFoundError on the axis name."""
+def test_mixed_shortcut_list_raises(rng, tmp_path):
+    """Named axes and files can't be mixed in one z list -- raised explicitly instead of
+    falling through to parcellate_data, which used to fail with a confusing
+    FileNotFoundError on the axis name."""
+    f = tmp_path / "map.nii.gz"
+    f.touch()
     x, y = rng.normal(size=(1, 68)), rng.normal(size=(1, 68))
-    nsp = NiSpace(x=x, y=y, z=["gm", "not_a_shortcut"], parcellation="DesikanKilliany",
-                  verbose=False)
+    nsp = NiSpace(x=x, y=y, z=["gm", str(f)], parcellation="DesikanKilliany", verbose=False)
     with pytest.raises(ValueError, match="mixes named axes"):
         nsp.fit()
+
+
+@pytest.mark.parametrize("z", ["saaxs", ["saaxs"], ["gm", "saaxs"], ("gm", "saaxs")])
+def test_unknown_z_name_raises_with_suggestion(rng, z):
+    """A string in z that is neither an axis name nor a file (typo, or an axis unknown to
+    this version) gets one clear error with a suggestion -- not 'file not found' (single
+    name) or 'mixes named axes' (with a valid name)."""
+    x, y = rng.normal(size=(1, 68)), rng.normal(size=(1, 68))
+    nsp = NiSpace(x=x, y=y, z=z, parcellation="DesikanKilliany", verbose=False)
+    with pytest.raises(ValueError, match="neither a named axis nor an existing file") as e:
+        nsp.fit()
+    assert "Did you mean 'saaxis'" in str(e.value)
+
+
+@pytest.mark.parametrize("z", [("gm", "saaxis"), np.array(["gm", "saaxis"]),
+                               pd.Index(["gm", "saaxis"])])
+def test_z_axis_names_any_sequence(rng, z):
+    """Axis names work as a tuple/array/Index too (a tuple used to be passed to
+    parcellate_data as one surface pair and failed with a TypeError)."""
+    x, y = rng.normal(size=(1, 68)), rng.normal(size=(1, 68))
+    nsp = NiSpace(x=x, y=y, z=z, parcellation="DesikanKilliany", verbose=False).fit()
+    assert list(nsp.get_z().index) == ["gm", "saaxis"]
 
 
 def test_fast_path_rows_follow_requested_order(rng):

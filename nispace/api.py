@@ -1,4 +1,5 @@
 import copy
+import os
 import re
 import warnings
 from typing import List, Union, Sequence, Literal, Dict, Optional
@@ -15,7 +16,8 @@ import logging
 lgr = logging.getLogger(__name__)
 from .io import parcellate_data, to_pickle, from_pickle
 from .core.parcellation import Parcellation
-from .core.axes import build_axes, is_axis_name, resolve_axis_names
+from .core.axes import (build_axes, is_axis_name, resolve_axis_names, _did_you_mean,
+                        _valid_names_msg)
 from .core.reduce_x import _reduce_dimensions
 from .core.transform_y import (_dummy_code_groups, _num_code_subjects, _get_transform_fun,
                                _group_levels, _resolve_group_labels, _parse_transform_formula,
@@ -323,6 +325,18 @@ def _resolve_per_role(value, role, default="auto"):
     return value.get(role, default) if isinstance(value, dict) else value
 
 
+def _z_name_entries(z):
+    """`z` as a list if it is a string or a non-empty list/tuple/array/Index/Series of strings
+    and paths (axis names and/or files), else None (data: arrays, tables, images)."""
+    if isinstance(z, str):
+        return [z]
+    if isinstance(z, (list, tuple, np.ndarray, pd.Index, pd.Series)):
+        entries = list(z)
+        if entries and all(isinstance(s, (str, Path)) for s in entries):
+            return entries
+    return None
+
+
 def _unspecified_parc_space(source, data_space):
     """Space assumed for a custom parcellation passed without `parcellation_space`.
 
@@ -444,9 +458,12 @@ class NiSpace:
             shape (``"size"``, ``"area"``, ``"dispersion"``, ``"elongation"``,
             ``"parcelgeom"``), compartment (``"cxsc"``), Moran eigenvectors (``"mem1"``, ...),
             or cortical hierarchy (``"saaxis"``, ``"fcgradient1"``, ``"fcgradient2"``,
-            ``"t1t2"``, ``"thickness"``, ``"sulc"``, ``"curv"``). Axes must cover every parcel (e.g. cortical-hierarchy maps cannot
-            be used with cortex+subcortex parcellations). Alternatively, accepts a numpy array,
-            pandas DataFrame/Series, or a list of image paths/objects. Default is None.
+            ``"t1t2"``, ``"thickness"``, ``"sulc"``, ``"curv"``). Axes must cover every parcel
+            (e.g. cortical-hierarchy maps cannot be used with cortex+subcortex parcellations).
+            Alternatively, accepts a numpy array, pandas DataFrame/Series, or a list of image
+            paths/objects. Axis names and files cannot be mixed in one list: to combine them,
+            concatenate the :func:`~nispace.datasets.fetch_axes` table with your parcellated
+            maps and pass the result. Default is None.
             When Z is provided and :meth:`colocalize` is called with its default
             ``regress_z=True``, Z is regressed from X and Y before computing the correlation —
             making ``colocalize("spearman")`` operationally equivalent to
@@ -857,17 +874,32 @@ class NiSpace:
         # data to control correlations for
         if self._z is not None:
             lgr.info("Checking input data for z (should be, e.g., grey matter probability):")
-            _z_list = [self._z] if isinstance(self._z, str) else (
-                list(self._z) if isinstance(self._z, list) else None)
+            _z_list = _z_name_entries(self._z)
             _z_data_space = self._data_space[2]
             _input_kwargs_z = _input_kwargs.copy()
             if not _legacy_bg:
                 _input_kwargs_z["background_value"] = _resolve_per_role(_bg_spec, "z")
             _is_axis = [is_axis_name(s) for s in _z_list] if _z_list is not None else [False]
-            if any(_is_axis) and not all(_is_axis):
-                lgr.critical_raise(
-                    "'z' mixes named axes (e.g. 'gm', 'radial') with other inputs: "
-                    f"{_z_list}. Pass either axis names only or data/images only.", ValueError)
+            if _z_list is not None:
+                # a string in z is either an axis name or a file path: anything else is a typo
+                # (or an axis this nispace version doesn't know), never valid input
+                _unknown = [s for s, a in zip(_z_list, _is_axis)
+                            if not a and not os.path.exists(str(s))]
+                if _unknown:
+                    lgr.critical_raise(
+                        " ".join(f"'z': '{s}' is neither a named axis nor an existing file."
+                                 f"{_did_you_mean(s)}" for s in _unknown) +
+                        f" {_valid_names_msg(with_default=False)} "
+                        "See nispace.datasets.fetch_axes().", ValueError)
+                if any(_is_axis) and not all(_is_axis):
+                    _ax_in = [s for s, a in zip(_z_list, _is_axis) if a]
+                    _files_in = [str(s) for s, a in zip(_z_list, _is_axis) if not a]
+                    lgr.critical_raise(
+                        f"'z' mixes named axes ({_ax_in}) with files ({_files_in}). "
+                        "Pass either axis names only or files only. To combine both, build the "
+                        "axes with nispace.datasets.fetch_axes(), parcellate your maps, "
+                        "concatenate the two tables (pandas.concat) and pass the result as z.",
+                        ValueError)
 
             # named axes (see nispace.datasets.fetch_axes): one code path for z= and fetch_axes.
             # TPMs on an integrated parcellation come from the precomputed per-parcellation table

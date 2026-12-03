@@ -246,7 +246,7 @@ def test_cxsc_and_cortex_only_coverage():
     assert ax.loc["cxsc"].sum() == 16
     assert ax.loc["saaxis"].isna().sum() == 16  # cortex-only map on a combined parcellation
     assert ax.loc["saaxis"][ax.loc["cxsc"] == 0].notna().all()
-    with pytest.raises(AxisUnavailableError, match="undefined for some parcels"):
+    with pytest.raises(AxisUnavailableError, match="No values in some parcels"):
         fetch_axes("Schaefer100+TianS1", "saaxis", require_complete=True, verbose=False)
 
 
@@ -331,7 +331,7 @@ def test_z_axis_combined_parcellation_coverage_raises(rng):
     n = 116
     nsp = NiSpace(x=rng.normal(size=(1, n)), y=rng.normal(size=(1, n)), z=["gm", "saaxis"],
                   parcellation="Schaefer100+TianS1", verbose=False)
-    with pytest.raises(AxisUnavailableError, match="undefined for some parcels"):
+    with pytest.raises(AxisUnavailableError, match="No values in some parcels"):
         nsp.fit()
 
 

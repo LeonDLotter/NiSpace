@@ -255,7 +255,8 @@ def test_default_axes_and_return_keys(rng):
     assert res["settings"]["axes"] == ["gm", "radial", "ap", "si", "saaxis", "fcgradient1",
                                        "fcgradient2"]
     assert set(res) == {"axes", "loadings", "axis_corr", "attribution", "null_degeneracy",
-                        "null_spectrum", "settings"}
+                        "null_spectrum", "components", "settings"}
+    assert res["components"] is None
 
 
 def test_set_indexed_x_checked_per_map(rng):
@@ -274,3 +275,81 @@ def test_set_indexed_x_checked_per_map(rng):
     assert sorted(res_sets["attribution"]["x"].unique()) == names
     pd.testing.assert_frame_equal(res_sets["attribution"], res_plain["attribution"])
     pd.testing.assert_frame_equal(res_sets["null_degeneracy"], res_plain["null_degeneracy"])
+
+
+# --- data-derived component axes ---------------------------------------------------------------------
+
+def _prep_rows(M, spearman):
+    from scipy.stats import rankdata
+    M = rankdata(M, axis=1) if spearman else M
+    return (M - M.mean(axis=1, keepdims=True)) / M.std(axis=1, keepdims=True)
+
+
+@pytest.mark.parametrize("method", ["spearman", "pearson"])
+def test_x_components_equal_sklearn_pca(rng, method):
+    """X-PCs = PCA with parcels as observations, (ranked,) z-scored X maps as variables."""
+    from sklearn.decomposition import PCA
+    x = rng.normal(size=(6, N_DK)) + rng.normal(size=(1, N_DK))  # shared pattern -> PC1
+    res = shared_axes(_nsp(x, rng.normal(size=(1, N_DK))), axes=None, method=method,
+                      x_components=3, null_check=False)
+    pca = PCA(3).fit(_prep_rows(x, method == "spearman").T)
+    scores = pca.transform(_prep_rows(x, method == "spearman").T).T
+    for k in range(3):
+        r = np.corrcoef(res["axes"].loc[f"X-PC{k + 1}"], scores[k])[0, 1]
+        assert abs(r) == pytest.approx(1, abs=1e-8)
+    np.testing.assert_allclose(res["components"]["explained_variance"].values,
+                               pca.explained_variance_ratio_, atol=1e-8)
+    # sign: positive with the mean X map; the shared pattern dominates PC1
+    assert np.corrcoef(res["axes"].loc["X-PC1"], _prep_rows(x, False).mean(0))[0, 1] > 0.9
+
+
+def test_y_components_group_centred(rng):
+    """Y-PCs = PCA of the (ranked, z-scored) subject maps after removing each group's mean
+    (sklearn on the centred rows); a strong group effect does not become a component."""
+    from sklearn.decomposition import PCA
+    n = 15
+    effect, mode = _z(rng.normal(size=N_DK)), _z(rng.normal(size=N_DK))
+    groups = np.array([0] * n + [1] * n)
+    y = (rng.normal(size=(2 * n, N_DK)) + 3 * groups[:, None] * effect
+         + 2 * rng.normal(size=(2 * n, 1)) * mode)
+    nsp = _nsp(rng.normal(size=(2, N_DK)), y)
+    nsp.transform_y("hedges(1-0)", groups=groups)
+    res = shared_axes(nsp, axes=None, Y_transform="hedges(1-0)", y_components=2,
+                      null_check=False)
+    R = _prep_rows(y, True)
+    for g in (0, 1):
+        R[groups == g] -= R[groups == g].mean(0)
+    pca = PCA(2).fit(R)
+    for k in range(2):
+        r = np.corrcoef(res["axes"].loc[f"Y-PC{k + 1}"], pca.components_[k])[0, 1]
+        assert abs(r) == pytest.approx(1, abs=1e-8)
+    np.testing.assert_allclose(res["components"]["explained_variance"].values,
+                               pca.explained_variance_ratio_, atol=1e-8)
+    assert "within groups of 'hedges(1-0)'" in res["components"].loc["Y-PC1", "source"]
+    pc1 = res["axes"].loc["Y-PC1"]
+    assert abs(np.corrcoef(pc1, mode)[0, 1]) > 0.8
+    assert abs(np.corrcoef(pc1, effect)[0, 1]) < 0.5
+
+
+def test_component_attribution_equals_colocalize_with_axes_as_z(rng):
+    """Partialling a component axis = colocalize('partialspearman') with that row of the
+    returned axes table passed as z."""
+    x, y = rng.normal(size=(4, N_DK)), rng.normal(size=(1, N_DK))
+    res = shared_axes(_nsp(x, y), axes=["gm"], x_components=2, null_check=False)
+    for axis in ["X-PC1", "X-PC2"]:
+        ref = _nsp(x, y, z=res["axes"].loc[[axis]])
+        ref.colocalize("partialspearman", r_to_z=False)
+        got = _attr(res, axis).pivot(index="y", columns="x", values="rho_partial")
+        np.testing.assert_allclose(got.values, ref.get_colocalizations("partialspearman").values,
+                                   atol=1e-5)
+    assert set(res["axes"].index) == {"gm", "X-PC1", "X-PC2"}
+
+
+def test_component_axes_errors(rng):
+    nsp = _nsp(rng.normal(size=(2, N_DK)), rng.normal(size=(1, N_DK)))
+    with pytest.raises(ValueError, match="several Y rows"):
+        shared_axes(nsp, axes=None, y_components=1, null_check=False)
+    with pytest.raises(ValueError, match="span only 2"):
+        shared_axes(nsp, axes=None, x_components=3, null_check=False)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        shared_axes(nsp, axes=None, x_components=1.5, null_check=False)

@@ -48,7 +48,7 @@ from .core.region_contribution import (_get_region_contribution_fun, _sort_regio
 from .stats.coloc import rank2d
 from .stats.effectsize import rzscore_nan, zscore_nan
 from .stats.misc import (maxT_correction, step_maxT_correction, mc_correction, rho_to_z,
-                         z_to_rho, zscore_df, null_to_p, _counts_to_p)
+                         z_to_rho, zscore_df, null_to_p, _counts_to_p, pca)
 from .utils.utils import set_log, _quiet, print_arg_pairs
 
 
@@ -1707,6 +1707,46 @@ def _axes_attribution(X, Y, A, spearman):
                 r2_x=_r2_rows(X, A), r2_y=_r2_rows(Y, A))
 
 
+def _row_components(M, n, spearman, groups=None, center=False):
+    """Leading principal-component maps of the rows of M (maps x parcels).
+
+    Rows are ranked (Spearman) and z-scored across parcels, as colocalization sees them. With
+    ``center=False`` (X), the rows are not centred across maps: PC1 is the bank's common pattern
+    (parcels as observations, maps as variables). With ``center=True`` (Y), each parcel is
+    centred across rows within each group: the PCs are the leading modes of variation between
+    rows (e.g. individual variation around the group means), without the group effect.
+
+    Returns (maps n x parcels, unit variance; explained variance shares; NaN-free column mask).
+    Sign: positively correlated with the mean of the rows before centring (else largest
+    absolute value positive).
+    """
+    cols = np.isfinite(M).all(axis=0)
+    R = rankdata(M[:, cols], axis=1) if spearman else M[:, cols].astype(float)
+    R = (R - R.mean(axis=1, keepdims=True)) / R.std(axis=1, keepdims=True)
+    mean_map = R.mean(axis=0)
+    if center:
+        g = np.zeros(len(R), dtype=int) if groups is None else \
+            pd.factorize(np.asarray(groups))[0]
+        for lev in np.unique(g):
+            R[g == lev] -= R[g == lev].mean(axis=0)
+    # parcels as observations, rows as variables: the scores are the component maps (= right
+    # singular vectors of R times singular values); rows are already centred across parcels
+    scores, ev_all = pca(R.T, n_components=min(n, len(R)), return_ev=True)
+    scores = scores.T
+    rank = int((ev_all > 1e-10).sum())
+    if n > rank:
+        return None, rank, cols
+    comps, ev = scores[:n], ev_all[:n]
+    comps = (comps - comps.mean(axis=1, keepdims=True)) / comps.std(axis=1, keepdims=True)
+    for k in range(n):
+        r = np.corrcoef(comps[k], mean_map)[0, 1] if mean_map.std() > 1e-12 else 0.0
+        if abs(r) > 1e-8:
+            comps[k] *= np.sign(r)
+        else:
+            comps[k] *= np.sign(comps[k][np.argmax(np.abs(comps[k]))])
+    return comps, ev, cols
+
+
 def _pool_rows(values, how, axis=0, fisher=True):
     """Pool correlations across Y rows on the Fisher-z scale (never average raw r)."""
     v = np.arctanh(np.clip(values, -0.9999999, 0.9999999)) if fisher else values
@@ -1870,7 +1910,8 @@ def _pair_metrics(a):
 
 def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=None,
                 pooled=None, null_check=True, n_mem=15, delta_threshold=0.2,
-                loading_threshold=0.3, mem_share_threshold=0.75, space=None, verbose=None):
+                loading_threshold=0.3, mem_share_threshold=0.75, space=None,
+                x_components=0, y_components=0, verbose=None):
     """Check whether Y and X share known spatial axes, and whether the Moran null is degenerate.
 
     Descriptive only (no p-values). Needs a fitted ``nsp``; ``colocalize()``/``permute()`` are
@@ -1879,7 +1920,9 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
 
     1. **Loadings**: correlation of every Y row and X map with every axis (tissue, geometry,
        compartment, cortical hierarchy; see :func:`nispace.datasets.fetch_axes`), plus the axis
-       x axis correlations.
+       x axis correlations. Optionally also with axes derived from the data themselves
+       (``x_components``, ``y_components``): the leading principal components of the X maps
+       and of the Y rows.
     2. **Attribution**: every X-Y correlation before and after partialling each axis alone and
        all axes jointly -- the same computation as ``colocalize("partialspearman"/
        "partialpearson")`` with that axis as Z. A row is flagged when the correlation changes by
@@ -1930,6 +1973,20 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
     space : str, optional
         Space for the parcel-shape axes (``size``, ``dispersion``, ...), default the active
         space; see :func:`nispace.datasets.fetch_axes`.
+    x_components : int, default 0
+        Add the first ``x_components`` principal components of the X maps as axes
+        ``"X-PC1"``, ...: PCA with parcels as observations and the (ranked, for Spearman;
+        z-scored) X maps as variables, so X-PC1 is the pattern the reference maps share most.
+        Uses X as checked here (after ``X_reduction``, each map once).
+    y_components : int, default 0
+        Add the first ``y_components`` principal components of the Y rows as axes ``"Y-PC1"``,
+        ...: the leading modes of variation between Y rows (e.g. individual variation of
+        subject maps), from the (ranked, z-scored) rows of the fitted Y -- not the transformed Y
+        -- centred per parcel within each group of ``Y_transform`` (else of the last
+        ``transform_y()`` on the same Y; else across all rows). Group centring removes the group
+        effect, so the modes describe variation around it. Needs more Y rows than groups +
+        ``y_components``. Best estimated in an independent sample; to use such a basis, pass it
+        as ``z`` to NiSpace and partial it with ``colocalize()``.
     verbose : bool, optional
 
     Returns
@@ -1939,8 +1996,26 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
         ``"attribution"`` (y, x, axis [name or "joint"], n_parcels, rho, rho_partial, delta,
         flagged), ``"null_degeneracy"`` (y, x, top_term, top_share, n_eff, flagged) and
         ``"null_spectrum"`` (role, map, block, n_parcels, top_mem, top_share, recon_r2) -- both
-        None when the check is skipped -- and ``"settings"``. Correlations are raw rho (not
-        Fisher-z).
+        None when the check is skipped -- ``"components"`` (component axes: source, explained
+        variance, n_rows, n_parcels; None without components) and ``"settings"``. Correlations
+        are raw rho (not Fisher-z).
+
+    Notes
+    -----
+    Component axes are data-derived, so read them differently from the fixed axes:
+
+    - X maps load on X-PCs by construction, and so do untransformed Y rows on Y-PCs. The
+      informative loadings are Y on X-PCs (does Y follow what the reference maps have in
+      common?), X on Y-PCs (does a reference map follow the main modes of variation in the
+      data?) and, with ``Y_transform``, the transformed Y on Y-PCs (does the group effect lie
+      along the main modes of individual variation?).
+    - Partialling X-PC1 removes the reference maps' common pattern from every X map. The
+      partial correlation reads "beyond what the reference maps share", and depends on which
+      maps are in X.
+    - With Y-PCs, a colocalization with an X map that loads on the leading Y modes is expected
+      even for weak relationships, because correlations across parcels weight each mode by its
+      variance. A flagged Y-PC shows that the X-Y correlation runs through such a mode.
+    - To use component axes as covariates, pass rows of the returned ``"axes"`` table as ``z``.
     """
     from .core.axes import build_axes
     verbose = set_log(lgr, nsp._verbose if verbose is None else verbose)
@@ -2011,13 +2086,22 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
             ValueError)
     pos = np.array([lab_pos[str(c)] for c in X.columns])
     n_parc = len(lab_pos)
-    with _quiet():
-        A = build_axes(nsp._parc, axes, verbose=False, space=space)
-    A = A.iloc[:, pos]
-    A.columns = X.columns
+    if axes is None or (isinstance(axes, (list, tuple)) and len(axes) == 0):
+        A = pd.DataFrame(np.empty((0, len(pos))), columns=X.columns)
+    else:
+        with _quiet():
+            A = build_axes(nsp._parc, axes, verbose=False, space=space)
+        A = A.iloc[:, pos]
+        A.columns = X.columns
+    comp_axes, components = _component_axes(nsp, X, X_arr, spearman, x_components,
+                                            y_components, Y_transform)
+    if comp_axes is not None:
+        A = pd.concat([A, comp_axes.set_axis(X.columns, axis=1)])
+        A.index.name = "axis"
     if len(A) == 0:
         lgr.critical_raise(f"No axis available for axes={axes!r}.", ValueError)
     ax_names = list(A.index)
+    comp_names = [] if comp_axes is None else list(comp_axes.index)
     A_arr = A.to_numpy(dtype=float)
     lgr.info(f"shared_axes(): {len(x_lab)} X map(s), {n_y} Y row(s), axes {ax_names}, {method}.")
 
@@ -2082,7 +2166,11 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
                  + (f" [{n_rows_flagged.get((r.x, axis), 0)}/{n_y} rows]" if pooled else "")
                  for r in grp.head(5).itertuples()]
         more = f" (+{len(grp) - 5} more)" if len(grp) > 5 else ""
-        z_arg = repr(axis) if axis != "joint" else repr(ax_names)
+        z_axes = [axis] if axis != "joint" else ax_names
+        if any(a in comp_names for a in z_axes):  # data-derived: not a registry name
+            z_arg = f"<result>['axes'].loc[{z_axes!r}]"
+        else:
+            z_arg = repr(axis) if axis != "joint" else repr(ax_names)
         lgr.warning(f"'{y_name}' shares axis '{axis}' with {len(grp)} X map(s): "
                     f"{', '.join(shown)}{more}. Sensitivity: NiSpace(..., z={z_arg}).")
         n_lines += 1
@@ -2154,11 +2242,81 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
                                for k, a in enumerate(ax_names)},
                     pooled=pooled, delta_threshold=dt, loading_threshold=lt,
                     mem_share_threshold=mem_share_threshold, n_mem=n_mem,
-                    X_reduction=X_reduction, Y_transform=Y_transform, **null_settings)
+                    X_reduction=X_reduction, Y_transform=Y_transform,
+                    x_components=x_components, y_components=y_components, **null_settings)
     lgr.info(f"Returning shared_axes results: \n"
              f"{print_arg_pairs(method=method, axes=ax_names, pooled=pooled, n_flagged=int(attribution['flagged'].sum()), null_check=null_deg is not None, X_reduction=X_reduction, Y_transform=Y_transform)}")
     return dict(axes=A, loadings=loadings, axis_corr=axis_corr, attribution=attribution,
-                null_degeneracy=null_deg, null_spectrum=null_spec, settings=settings)
+                null_degeneracy=null_deg, null_spectrum=null_spec, components=components,
+                settings=settings)
+
+
+def _component_axes(nsp, X, X_arr, spearman, x_components, y_components, Y_transform):
+    """X-PC / Y-PC axes for shared_axes() (see its docstring): (axes table on X's columns or
+    None, components table or None)."""
+    for name, val in (("x_components", x_components), ("y_components", y_components)):
+        if not isinstance(val, (int, np.integer)) or isinstance(val, bool) or val < 0:
+            lgr.critical_raise(f"'{name}' must be a non-negative integer, got {val!r}.",
+                               ValueError)
+    if not x_components and not y_components:
+        return None, None
+    n_cols = X_arr.shape[1]
+    maps, info = [], []
+
+    def _add(prefix, comps, ev, cols, source, n_rows):
+        for k in range(len(comps)):
+            full = np.full(n_cols, np.nan)
+            full[cols] = comps[k]
+            maps.append(pd.Series(full, name=f"{prefix}-PC{k + 1}"))
+            info.append((f"{prefix}-PC{k + 1}", source, float(ev[k]), n_rows, int(cols.sum())))
+
+    if x_components:
+        comps, ev, cols = _row_components(X_arr, x_components, spearman)
+        if comps is None:
+            lgr.critical_raise(f"x_components={x_components}, but the {len(X_arr)} X map(s) "
+                               f"span only {ev} component(s).", ValueError)
+        _add("X", comps, ev, cols, "X maps", len(X_arr))
+
+    if y_components:
+        # untransformed Y (e.g. subject maps), centred within the groups of a transform on it
+        Y_src = nsp._Y
+        if not Y_src.columns.equals(X.columns):
+            lgr.critical_raise("Y and X have different parcels; can't compute Y components.",
+                               ValueError)
+        Y_src = np.asarray(Y_src, dtype=float)
+        transform = Y_transform or nsp._last_settings.get("Y_transform")
+        groups, source = None, "Y rows, centred"
+        if transform:
+            from .core.group_nulls import _hash_arrays
+            design = nsp._get_transform_design(transform)
+            same_y = design["y_hash"] is None or \
+                design["y_hash"] == _hash_arrays(np.asarray(nsp._Y, dtype=nsp._dtype))
+            if design["groups_no_nan"] is not None and same_y:
+                if design["groups_nan_idc"] is not None:
+                    Y_src = Y_src[~np.asarray(design["groups_nan_idc"], dtype=bool)]
+                groups = design["groups_no_nan"]
+                source = f"Y rows, centred within groups of '{transform}'"
+            elif not same_y:
+                lgr.warning(f"Y changed after transform_y('{transform}'); Y components are "
+                            "computed from Y centred across all rows, not within groups.")
+        n_groups = 1 if groups is None else len(np.unique(groups))
+        if len(Y_src) <= n_groups:
+            lgr.critical_raise(
+                f"y_components needs several Y rows (e.g. subject maps) per group; Y has "
+                f"{len(Y_src)} row(s) in {n_groups} group(s).", ValueError)
+        comps, ev, cols = _row_components(Y_src, y_components, spearman, groups=groups,
+                                          center=True)
+        if comps is None:
+            lgr.critical_raise(f"y_components={y_components}, but {len(Y_src)} Y rows in "
+                               f"{n_groups} group(s) span only {ev} component(s).", ValueError)
+        _add("Y", comps, ev, cols, source, len(Y_src))
+        lgr.info(f"Y components from {len(Y_src)} rows ({source}).")
+
+    components = pd.DataFrame(info, columns=["axis", "source", "explained_variance", "n_rows",
+                                             "n_parcels"]).set_index("axis")
+    lgr.info("Component axes (explained variance): " + ", ".join(
+        f"{a} {r.explained_variance:.0%}" for a, r in components.iterrows()))
+    return pd.DataFrame(maps), components
 
 
 # SPATIAL CROSS-VALIDATION ==========================================================================

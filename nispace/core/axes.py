@@ -103,9 +103,18 @@ def is_axis_name(name):
     return name in _AXIS_GROUPS or _axis_kind(name) is not None
 
 
-def _valid_names_msg():
+def _valid_names_msg(with_default=True):
     return (f"Valid axes: {list(_AXES)}, groups: {list(_AXIS_GROUPS)}, "
-            "Moran eigenvectors: 'mem1', 'mem2', ...; or 'default' / 'all'.")
+            "Moran eigenvectors: 'mem1', 'mem2', ..." +
+            ("; or 'default' / 'all'." if with_default else "."))
+
+
+def _did_you_mean(name):
+    """' Did you mean ...?' for a near-miss axis or group name, else ''."""
+    import difflib
+    close = difflib.get_close_matches(str(name).lower(), list(_AXES) + list(_AXIS_GROUPS),
+                                      n=3, cutoff=0.6)
+    return f" Did you mean {' or '.join(repr(c) for c in close)}?" if close else ""
 
 
 def _library_parc_name(parc):
@@ -175,7 +184,8 @@ def resolve_axis_names(axes, parc=None, space=None):
             expanded = [n for n in expanded if n != "area"]
         for n in expanded:
             if _axis_kind(n) is None:
-                lgr.critical_raise(f"Unknown axis '{n}'. {_valid_names_msg()}", ValueError)
+                lgr.critical_raise(f"Unknown axis '{n}'.{_did_you_mean(n)} {_valid_names_msg()}",
+                                   ValueError)
             if n not in names:
                 names.append(n)
     return names, True
@@ -551,9 +561,14 @@ def build_axes(parc, axes="default", columns=None, require_complete=False, verbo
 
     n_nan = out.isna().sum(axis=1)
     if require_complete and (n_nan > 0).any():
-        bad = {a: int(k) for a, k in n_nan.items() if k > 0}
+        bad = [f"'{a}' ({int(k)} of {n} parcels" +
+               (", cortical map: no subcortex values)" if _axis_kind(a) == "cortexfeatures"
+                else ")")
+               for a, k in n_nan.items() if k > 0]
         lgr.critical_raise(
-            f"Axis map(s) undefined for some parcels: {bad} (of {n}). As covariates these would "
-            "drop those parcels from every analysis; use a parcellation the axis covers fully, "
-            "or pass the map with explicit handling as an array.", AxisUnavailableError)
+            f"No values in some parcels for axis {', '.join(bad)}. Covariates need a value in "
+            "every parcel, otherwise these parcels would be dropped from the whole analysis. "
+            "Drop the axis, use a parcellation it covers fully (e.g., cortex only), or build "
+            "the table with nispace.datasets.fetch_axes(), fill the missing values yourself, "
+            "and pass it as data.", AxisUnavailableError)
     return out
