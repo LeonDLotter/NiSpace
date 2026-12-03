@@ -10,7 +10,6 @@ pandas>=2.2.0
 nibabel>=5.2.0
 nilearn>=0.13.0
 neuromaps>=0.0.7
-templateflow>=24.0.0
 scipy>=1.13.0
 statsmodels>=0.14.2
 scikit-learn>=1.6.0

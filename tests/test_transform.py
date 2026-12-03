@@ -400,13 +400,3 @@ def test_distance_matrix_surface_downsampling(monkeypatch, caplog, drop):
     assert seen["density"] == ("32k" if drop else "4k")
     assert dist.shape == (8, 8)
     assert any("would drop" in r.message for r in caplog.records) == drop
-
-
-def test_transforms_module_is_deprecated_alias(caplog):
-    import importlib, sys
-    sys.modules.pop("nispace.transforms", None)
-    with caplog.at_level(logging.WARNING, logger="nispace"):
-        old = importlib.import_module("nispace.transforms")
-    from nispace.transform import mni_to_mni
-    assert old.mni_to_mni is mni_to_mni
-    assert any("nispace.transforms" in r.message and "deprecated" in r.message for r in caplog.records)

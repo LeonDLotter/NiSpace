@@ -239,12 +239,6 @@ _DEPR_L2RMAP = (
     "'parcellation_l2rmap' is deprecated and will be removed in the first non-dev release. "
     "Left-to-right parcel mapping is no longer supported. The parameter is silently ignored."
 )
-_DEPR_IGNORE_BACKGROUND_DATA = (
-    "'ignore_background_data' is deprecated and will be removed in the first non-dev "
-    "release. Use 'background_value' instead: pass background_value=False to disable "
-    "background exclusion (equivalent to ignore_background_data=False), or a scalar/"
-    "list/'auto'/per-role dict to enable it (equivalent to ignore_background_data=True)."
-)
 _DEPR_PICKLED_COLOC_FUN = (
     "This pickle predates stored colocalization settings for method(s) {methods}; their "
     "colocalization functions were dropped. Re-run colocalize() before permute() with them. "
@@ -720,12 +714,6 @@ class NiSpace:
                 datapoints, relative to the parcel's total size in the
                 resampled parcellation, required per parcel. Default: None
 
-            The deprecated ``ignore_background_data``/``drop_background_parcels``
-            kwargs are still accepted (forwarded through, with a deprecation
-            warning) but bypass the per-role ``background_value`` dict/
-            ``binary_y`` resolution above entirely -- use ``background_value``
-            instead.
-
         Returns
         -------
         self : object
@@ -813,14 +801,7 @@ class NiSpace:
         # uniformly to X/Y/Z (as merged into _input_kwargs below); a per-role
         # dict ({"x": ..., "y": ..., "z": ...}) is resolved independently per
         # role via _resolve_per_role, with roles absent from the dict falling
-        # back to 'auto'. Legacy ignore_background_data (if explicitly passed)
-        # takes precedence and skips this resolution entirely -- forwarded
-        # uniformly to X/Y/Z exactly as before the background_value redesign.
-        # TODO (first non-dev release): remove legacy ignore_background_data kwarg
-        #   support and the _legacy_bg branches below
-        _legacy_bg = "ignore_background_data" in kwargs
-        if _legacy_bg:
-            lgr.warning(_DEPR_IGNORE_BACKGROUND_DATA)
+        # back to 'auto'.
         _bg_spec = kwargs.get("background_value", "auto")
 
         _input_kwargs = dict(
@@ -830,8 +811,7 @@ class NiSpace:
             verbose=verbose,
             dtype=self._dtype,
         ) | kwargs
-        if not _legacy_bg:
-            _input_kwargs["background_value"] = _resolve_per_role(_bg_spec, "x")
+        _input_kwargs["background_value"] = _resolve_per_role(_bg_spec, "x")
 
         # reference data -> usually e.g. PET atlases
         lgr.info("Checking input data for 'x' (should be, e.g., PET data):")
@@ -854,15 +834,11 @@ class NiSpace:
         else:
             lgr.info("Checking input data for 'y' (should be, e.g., subject data):")
             _input_kwargs_y = _input_kwargs.copy()
-            if _legacy_bg:
-                if self._binary_y:
-                    _input_kwargs_y.setdefault("ignore_background_data", False)
-            else:
-                _y_val = _resolve_per_role(_bg_spec, "y")
-                _explicit_y = isinstance(_bg_spec, dict) and "y" in _bg_spec
-                if self._binary_y and not _explicit_y:
-                    _y_val = False
-                _input_kwargs_y["background_value"] = _y_val
+            _y_val = _resolve_per_role(_bg_spec, "y")
+            _explicit_y = isinstance(_bg_spec, dict) and "y" in _bg_spec
+            if self._binary_y and not _explicit_y:
+                _y_val = False
+            _input_kwargs_y["background_value"] = _y_val
             self._Y = parcellate_data(
                 self._y,
                 data_labels=self._y_lab,
@@ -877,8 +853,7 @@ class NiSpace:
             _z_list = _z_name_entries(self._z)
             _z_data_space = self._data_space[2]
             _input_kwargs_z = _input_kwargs.copy()
-            if not _legacy_bg:
-                _input_kwargs_z["background_value"] = _resolve_per_role(_bg_spec, "z")
+            _input_kwargs_z["background_value"] = _resolve_per_role(_bg_spec, "z")
             _is_axis = [is_axis_name(s) for s in _z_list] if _z_list is not None else [False]
             if _z_list is not None:
                 # a string in z is either an axis name or a file path: anything else is a typo

@@ -16,23 +16,6 @@ lgr = logging.getLogger(__name__)
 from .utils.utils import set_log
 from .parcellate import Parcellater
 
-# ==================================================================================================
-# DEPRECATION MESSAGE STRINGS
-# ==================================================================================================
-
-_DEPR_IGNORE_BACKGROUND_DATA = (
-    "'ignore_background_data' is deprecated and will be removed in the first non-dev "
-    "release. Use 'background_value' instead: pass background_value=False to disable "
-    "background exclusion (equivalent to ignore_background_data=False), or a scalar/"
-    "list/'auto' to enable it (equivalent to ignore_background_data=True)."
-)
-_DEPR_DROP_BACKGROUND_PARCELS = (
-    "'drop_background_parcels' is deprecated and will be removed in the first non-dev "
-    "release. Use 'report_background_parcels' instead (same meaning, now named "
-    "consistently across Parcellater and parcellate_data())."
-)
-
-
 def parcellate_data(data,
                     data_labels=None,
                     data_space=None,
@@ -49,9 +32,7 @@ def parcellate_data(data,
                     dtype=None,
                     n_proc=1,
                     verbose=True,
-                    ignore_zero_division_warning=True,
-                    ignore_background_data=None,
-                    drop_background_parcels=None):
+                    ignore_zero_division_warning=True):
     """
     Parcellates given imaging data using a specified parcellation.
 
@@ -120,13 +101,6 @@ def parcellate_data(data,
     ignore_zero_division_warning : bool, default True
         Whether to suppress numpy's "invalid value encountered in divide" warning
         raised when a parcel's mean is computed from zero valid datapoints.
-    ignore_background_data : bool, optional
-        Deprecated. Use `background_value` instead -- pass
-        ``background_value=False`` for what used to be
-        ``ignore_background_data=False``. Default: None (not set)
-    drop_background_parcels : bool, optional
-        Deprecated. Use `report_background_parcels` instead (same meaning).
-        Default: None (not set)
 
     Returns
     -------
@@ -148,18 +122,6 @@ def parcellate_data(data,
     It also manages different parcellation formats and resampling targets.
     """
     verbose = set_log(lgr, verbose)
-
-    # TODO (first non-dev release): remove ignore_background_data and drop_background_parcels
-    # deprecation shims -- both legacy params are forwarded through to
-    # Parcellater.transform() as-is (it's the single source of truth for
-    # old-vs-new precedence); only drop_background_parcels needs resolving
-    # here since parcellate_data() invented that name itself (Parcellater's
-    # own name for the same flag is report_background_parcels).
-    if ignore_background_data is not None:
-        lgr.warning(_DEPR_IGNORE_BACKGROUND_DATA)
-    if drop_background_parcels is not None:
-        lgr.warning(_DEPR_DROP_BACKGROUND_PARCELS)
-        report_background_parcels = drop_background_parcels
 
     # unpack Parcellation object into flat args (lazy import avoids circular dependency)
     from .core.parcellation import Parcellation
@@ -271,7 +233,6 @@ def parcellate_data(data,
                 report_background_parcels=report_background_parcels,
                 min_num_valid_datapoints=min_num_valid_datapoints,
                 min_fraction_valid_datapoints=min_fraction_valid_datapoints,
-                ignore_background_data=ignore_background_data,
             )
             # apply parcellater
             if ignore_zero_division_warning:
@@ -288,9 +249,7 @@ def parcellate_data(data,
         # extract data (in parallel)
         lgr.info(
             f"Background (bg) handling: background_value={background_value!r}"
-            + (f", ignore_background_data={ignore_background_data!r} (deprecated override)"
-               if ignore_background_data is not None else "")
-            + f"; reporting bg-only parcels: {report_background_parcels}"
+            f"; reporting bg-only parcels: {report_background_parcels}"
         )
         lgr.info(f"Parcellating imaging data.")
     

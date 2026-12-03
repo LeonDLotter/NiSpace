@@ -20,17 +20,6 @@ from neuromaps.nulls.spins import parcels_to_vertices
 import logging
 lgr = logging.getLogger(__name__)
 
-# ==================================================================================================
-# DEPRECATION MESSAGE STRINGS
-# ==================================================================================================
-
-_DEPR_IGNORE_BACKGROUND_DATA = (
-    "'ignore_background_data' is deprecated and will be removed in the first non-dev "
-    "release. Use 'background_value' instead: pass background_value=False to disable "
-    "background exclusion (equivalent to ignore_background_data=False), or a scalar/"
-    "list/'auto' to enable it (equivalent to ignore_background_data=True)."
-)
-
 # monkey patch to neuromaps ALIAS
 # TODO: ALIAS is only still needed for DENSITIES validation (line ~91) and resample_images calls.
 # _volumetric detection and transform branching already use 'mni' in space.lower() instead.
@@ -278,8 +267,7 @@ class Parcellater():
 
     def transform(self, data, space, background_value="auto", hemi=None,
                   fill_dropped=True, report_background_parcels=False,
-                  min_num_valid_datapoints=None, min_fraction_valid_datapoints=None,
-                  ignore_background_data=None):
+                  min_num_valid_datapoints=None, min_fraction_valid_datapoints=None):
         """
         Applies parcellation to `data` in `space`
 
@@ -340,13 +328,6 @@ class Parcellater():
             resampled parcellation, required per parcel; parcels below this
             are set to NaN and recorded in `self._parc_idc_excl`.
             Default: None
-        ignore_background_data : bool, optional
-            Deprecated. Use `background_value` instead -- pass
-            ``background_value=False`` for what used to be
-            ``ignore_background_data=False``. If explicitly passed, takes
-            precedence over `background_value` and replicates the old
-            two-independent-parameter behavior for the deprecation transition
-            period. Default: None (not set)
 
         Returns
         -------
@@ -411,17 +392,8 @@ class Parcellater():
         self._parc_idc_bg = []
         self._parc_idc_excl = []
         
-        # TODO (first non-dev release): remove the legacy ignore_background_data path
-        # resolve background_value (+ deprecated ignore_background_data) into
-        # (is_disabled, bg_spec) -- see _DEPR_IGNORE_BACKGROUND_DATA for the
-        # legacy path, which replicates the old two-independent-parameter
-        # behavior exactly for the deprecation transition period.
-        if ignore_background_data is not None:
-            lgr.warning(_DEPR_IGNORE_BACKGROUND_DATA)
-            bg_spec = list(background_value) if isinstance(background_value, (list, tuple, np.ndarray, set)) \
-                      else [background_value]
-            is_disabled = not ignore_background_data
-        elif background_value is False:
+        # resolve background_value into (is_disabled, bg_spec)
+        if background_value is False:
             is_disabled = True
             bg_spec = []
         elif isinstance(background_value, (list, tuple, np.ndarray, set)):
@@ -553,8 +525,7 @@ class Parcellater():
 
     def fit_transform(self, data, space, background_value="auto", hemi=None,
                       fill_dropped=True, report_background_parcels=False,
-                      min_num_valid_datapoints=None, min_fraction_valid_datapoints=None,
-                      ignore_background_data=None):
+                      min_num_valid_datapoints=None, min_fraction_valid_datapoints=None):
 
         """
         Call `.fit()` followed by `.transform(data, space, ...)` in one step.
@@ -580,8 +551,6 @@ class Parcellater():
             See `.transform()`. Default: None
         min_fraction_valid_datapoints : float, optional
             See `.transform()`. Default: None
-        ignore_background_data : bool, optional
-            Deprecated. See `.transform()`. Default: None (not set)
 
         Returns
         -------
@@ -593,8 +562,7 @@ class Parcellater():
                                     fill_dropped=fill_dropped,
                                     report_background_parcels=report_background_parcels,
                                     min_num_valid_datapoints=min_num_valid_datapoints,
-                                    min_fraction_valid_datapoints=min_fraction_valid_datapoints,
-                                    ignore_background_data=ignore_background_data)
+                                    min_fraction_valid_datapoints=min_fraction_valid_datapoints)
 
     def _mni_warp(self, img, mni_from, mni_to, reference, method, cache_result=False):
         """Warp volume `img` from `mni_from` to `mni_to` (EasyReg, :mod:`nispace.transform`) at the template

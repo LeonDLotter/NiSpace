@@ -268,10 +268,6 @@ API Reference
 -------------------------------------------------------------
 .. currentmodule:: nispace.transform
 
-.. note::
-   ``nispace.transforms`` is a deprecated alias of this module and will be removed in the first
-   non-dev release.
-
 .. autosummary::
    :template: class.rst
    :toctree: generated/

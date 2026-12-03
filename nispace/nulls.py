@@ -32,16 +32,6 @@ from .stats.coloc import corr
 from .utils.utils import set_log
 from .core.nullmaps import NullMaps
 
-# ==================================================================================================
-# DEPRECATION MESSAGE STRINGS
-# ==================================================================================================
-
-_DEPR_RETURN_DICT = (
-    "return_dict=True is deprecated and will be removed in a future release. "
-    "The returned NullMaps supports dict-like access."
-)
-
-
 def _dist_mat_from_coords(coords, dtype=np.float32):
     dist_mat = np.zeros((coords.shape[0], coords.shape[0]), dtype=dtype)
     for i, row in enumerate(coords):
@@ -1560,7 +1550,6 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                        dist_mat_cx=None, parc_space_cx=None,
                        dtype=float,
                        n_proc=1, seed=None, verbose=True,
-                       return_dict=False,
                        warn_large_nullmaps=True,
                        **kwargs):
     """Generate spatially-constrained (or fully random) null maps for one or more parcellated inputs.
@@ -1670,10 +1659,6 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
         drawn in the strict i.i.d. sense. If omitted, a random base seed is drawn once.
     verbose : bool, default=True
         Whether to print progress messages and progress bars.
-    return_dict : bool, default=False
-        Deprecated. If True, returns a plain ``{label: null_array}`` dict instead of a
-        :class:`~nispace.core.nullmaps.NullMaps` object. The returned ``NullMaps`` already
-        supports dict-like access, so there is no remaining reason to use this.
     warn_large_nullmaps : bool, default=True
         Forwarded to :class:`~nispace.core.nullmaps.NullMaps` as ``warn_large`` -- set False
         by row-batched generation, where each batch's array is deliberately small and the
@@ -1690,8 +1675,8 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
     -------
     null_maps : NullMaps
         The generated null maps, shape ``(n_maps, n_nulls, n_parcels)``, labeled by
-        ``data``'s index/name (or a positional range if unlabeled). A plain dict instead if
-        ``return_dict=True`` (deprecated).
+        ``data``'s index/name (or a positional range if unlabeled). Supports dict-like
+        access by label.
     result_mat : array-like or tuple
         The distance matrix or spin matrix actually used — identical to what was passed in via
         ``dist_mat``/``spin_mat`` if provided, or the freshly computed/generated one otherwise.
@@ -2016,10 +2001,6 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                          warn_large=warn_large_nullmaps)
 
         lgr.info("Null data generation finished.")
-        # TODO (first non-dev release): remove return_dict parameter
-        if return_dict:
-            lgr.warning(_DEPR_RETURN_DICT)
-            return {lbl: nulls[lbl] for lbl in nulls.keys()}, spin_mat
         return nulls, spin_mat
 
     ## random nulls -> no distmat
@@ -2334,10 +2315,6 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
 
     ## return
     lgr.info("Null data generation finished.")
-    # TODO (first non-dev release): remove return_dict parameter
-    if return_dict:
-        lgr.warning(_DEPR_RETURN_DICT)
-        return {lbl: nulls[lbl] for lbl in nulls.keys()}, dist_mat
     return nulls, dist_mat
         
     

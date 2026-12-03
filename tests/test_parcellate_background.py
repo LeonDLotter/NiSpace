@@ -12,11 +12,8 @@ Covers things explicitly requested as historically bug-prone:
    that's the realistic path any real user with raw images hits. Includes the
    per-role dict form (`background_value={"y": ...}`) and its interaction
    with `binary_y=True`'s automatic Y-only safety default.
-3. The deprecated `ignore_background_data`/`drop_background_parcels` kwargs
-   still work and emit the project's `_DEPR_...` + `lgr.warning(...)`
-   deprecation signal (not `DeprecationWarning`/`warnings.warn` -- this
-   codebase's own convention, see `_DEPR_*` constants in `parcellate.py`,
-   `io.py`, `api.py`).
+3. The `ignore_background_data`/`drop_background_parcels` kwargs, removed in
+   0.1.0, raise a TypeError instead of being silently accepted.
 4. `min_num_valid_datapoints`/`min_fraction_valid_datapoints` coverage
    thresholds (previously untested in this file), including a regression
    test for a real guard-condition bug (fixed alongside the background_value
@@ -32,9 +29,6 @@ import numpy as np
 import nibabel as nib
 import pytest
 
-import nispace.parcellate as parcellate_mod
-import nispace.io as io_mod
-import nispace.api as api_mod
 from nispace import NiSpace
 from nispace.parcellate import Parcellater
 
@@ -291,28 +285,14 @@ def test_min_valid_datapoints_regression_guard_bug_with_background_value_none():
 
 
 # ==================================================================================================
-# Parcellater.transform() directly -- deprecated ignore_background_data kwarg
+# Removed legacy kwargs (ignore_background_data, drop_background_parcels; removed in 0.1.0)
 # ==================================================================================================
 
-def test_transform_ignore_background_data_legacy_kwarg_still_works_and_warns(monkeypatch):
-    calls = []
-    monkeypatch.setattr(parcellate_mod.lgr, "warning", lambda msg: calls.append(msg))
+def test_transform_rejects_removed_ignore_background_data_kwarg():
     p = _fitted_parcellater()
     img = nib.Nifti1Image(_sub1_arr(), AFFINE)
-    out = p.transform(img, space="mni152",
-                      ignore_background_data=False, background_value=0.0)
-    np.testing.assert_allclose(out, [40 / 12, 8.5, 0.0], equal_nan=True)
-    assert len(calls) == 1
-    assert "ignore_background_data" in calls[0]
-
-
-def test_transform_ignore_background_data_legacy_true_still_works(monkeypatch):
-    monkeypatch.setattr(parcellate_mod.lgr, "warning", lambda msg: None)
-    p = _fitted_parcellater()
-    img = nib.Nifti1Image(_sub1_arr(), AFFINE)
-    out = p.transform(img, space="mni152",
-                      ignore_background_data=True, background_value=0.0)
-    np.testing.assert_allclose(out, [5.0, 8.5, np.nan], equal_nan=True)
+    with pytest.raises(TypeError, match="ignore_background_data"):
+        p.transform(img, space="mni152", ignore_background_data=False)
 
 
 # ==================================================================================================
@@ -389,35 +369,24 @@ def test_nispace_fit_report_background_parcels_is_noop_with_background_value_fal
     assert Y.loc["sub2", "p3"] == pytest.approx(1.5)
 
 
-def test_nispace_fit_legacy_ignore_background_data_kwarg_still_works_and_warns(monkeypatch):
-    calls = []
-    monkeypatch.setattr(api_mod.lgr, "warning", lambda msg: calls.append(msg))
+def test_nispace_fit_rejects_removed_ignore_background_data_kwarg():
     nsp = _make_nsp()
-    nsp.fit(ignore_background_data=False, background_value=0.0)
-    Y = nsp.get_y()
-    expected_Y = np.array([
-        [40 / 12, 8.5, 0.0],
-        [10.0, np.nan, 1.5],
-    ])
-    np.testing.assert_allclose(Y.values, expected_Y, equal_nan=True)
-    assert any("ignore_background_data" in c for c in calls)
+    with pytest.raises(TypeError, match="ignore_background_data"):
+        nsp.fit(ignore_background_data=False)
 
 
-def test_parcellate_data_legacy_drop_background_parcels_kwarg_warns(monkeypatch):
-    calls = []
-    monkeypatch.setattr(io_mod.lgr, "warning", lambda msg: calls.append(msg))
+def test_parcellate_data_rejects_removed_drop_background_parcels_kwarg():
     from nispace.io import parcellate_data
-    out = parcellate_data(
-        [nib.Nifti1Image(_sub1_arr(), AFFINE)],
-        data_labels=["sub1"],
-        data_space="MNI152NLin6Asym",
-        parcellation=_parc_img(), parc_space="MNI152NLin6Asym",
-        parc_labels=["p1", "p2", "p3"],
-        background_value=0.0, drop_background_parcels=True,
-        verbose=False, n_proc=1,
-    )
-    assert np.isnan(out.loc["sub1", "p3"])
-    assert any("drop_background_parcels" in c for c in calls)
+    with pytest.raises(TypeError, match="drop_background_parcels"):
+        parcellate_data(
+            [nib.Nifti1Image(_sub1_arr(), AFFINE)],
+            data_labels=["sub1"],
+            data_space="MNI152NLin6Asym",
+            parcellation=_parc_img(), parc_space="MNI152NLin6Asym",
+            parc_labels=["p1", "p2", "p3"],
+            drop_background_parcels=True,
+            verbose=False, n_proc=1,
+        )
 
 
 # ==================================================================================================
