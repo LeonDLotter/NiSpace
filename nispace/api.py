@@ -47,9 +47,11 @@ from .stats.misc import (mc_correction, residuals_nan, zscore_df, permute_groups
                           _null_stats_to_array,
                           null_to_p, rho_to_z, z_to_rho, _augmented_column_p)
 from .stats.effectsize import rzscore_nan, zscore_nan
+from .stats.pasta import pasta_p, _parse_hemi as _parse_pasta_hemi
 from .cv import _get_dist_dep_splits, _get_rand_splits
 from .plotting import nice_stats_labels, brainplot, _p_label
 from .utils.utils import (set_log, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
+                          hemi_from_labels,
                           mean_by_set_df, get_column_names, lower, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
                           _null_label, _strip_null_field, _add_null_field)
@@ -68,6 +70,19 @@ def _maps_null_label(null_method, null_maps=None):
         return _null_label(cx if sc is None else (cx, sc))
     except Exception:  # noqa: BLE001 -- unknown names are labelled as given
         return _null_label(null_method)
+
+
+class _NoNullDistributionError(ValueError):
+    """Raised when a null distribution is required but the result comes from a parametric
+    test without one (PaSTA, maps_method="pasta")."""
+
+
+_PASTA_NO_NULLS = (
+    "PaSTA (maps_method='pasta') is a parametric test and produces no null distribution, "
+    "so null-normalized colocalizations (z-scores) are not available for its results. Use "
+    "the colocalizations and PaSTA's p-values, or normalize results of a null-map method "
+    "(e.g. maps_method='moran')."
+)
 
 
 def _cwr_null_p(obs, null):
@@ -3060,6 +3075,43 @@ class NiSpace:
             null method, so calls with different methods coexist; getters
             (:meth:`get_p_values`, :meth:`plot`, ...) take ``maps_method`` to
             choose and default to the last-used method.
+
+            ``"pasta"``: no null maps; a parametric test, PaSTA :cite:`liu2027pasta`
+            (``brain-pasta`` package, PolyForm Noncommercial License 1.0.0). Per map, a
+            stable variogram is fit (Gaussian maps, stationary and isotropic spatial
+            autocorrelation, Euclidean distances between parcel centroids); the fitted
+            covariances give Dutilleul's effective sample size N_eff
+            :cite:`dutilleul1993`, and the correlation is tested with N_eff - 2 degrees
+            of freedom. Only for ``what="maps"`` with ``"pearson"`` or ``"spearman"``
+            colocalizations (no partial or multivariate methods, XSEA, or
+            ``binary_y``); one p-value per Y × X pair. ``n_perm``, ``maps_which``,
+            ``pooled_p`` and ``memmap_path`` have no effect; results are stored under
+            the requested ``maps_which``. Null-distribution-based corrections
+            (``maxT``, ``minP``, ...) are not available.
+
+            Hemispheres: an isotropic variogram cannot model the correlation between
+            homotopic regions, so a whole-brain test of bilateral data is too liberal.
+            With parcels in both hemispheres (from the ``hemi-L``/``hemi-R`` label
+            prefixes, or ``maps_hemi``), PaSTA therefore runs within each hemisphere and
+            the two Fisher-z correlations are combined, weighted by N_eff - 3, assuming
+            correlation ``maps_k`` between the hemispheres' test statistics. The
+            default ``maps_k=1`` is valid for any dependence between the hemispheres
+            and conservative when maps are only partly symmetric (the test then has
+            about the effective sample size of one hemisphere). Parcels without a
+            hemisphere (e.g. midline structures) are left out of the test. Data from
+            one hemisphere are tested in one run. For ``"spearman"``, maps are ranked
+            within each hemisphere.
+
+            This is the p-value of this method, with its limitations: in bilateral
+            mode, it tests the combined *within-hemisphere* correlation, not the stored
+            whole-brain correlation. The two agree closely for typical maps, but the
+            within-hemisphere correlation ignores mean differences between the
+            hemispheres, so they can differ for strongly lateralized maps. Pairs with
+            too small N_eff (<= 3 in a hemisphere) or failed variogram fits get
+            p = NaN, with a warning. With subcortex, rough maps can give too many false
+            positives (in simulations about 0.10-0.13 at alpha = 0.05), since cortex and
+            subcortex share one variogram; check results with a cortex-only
+            parcellation.
         maps_batch_size : int, False, or None, optional
             Bounds peak memory for large ``maps_which`` sides (e.g. a
             full-transcriptome X with thousands of gene rows) by generating and
@@ -3163,6 +3215,21 @@ class NiSpace:
             Moran randomisation procedure: ``"singleton"`` (default) or ``"all"``.
         maps_joint : bool
             Moran joint randomisation. Default True.
+        maps_k : float
+            ``maps_method="pasta"`` only: assumed correlation between the two
+            hemispheres' test statistics, in [0, 1]. Default 1 (conservative).
+        maps_hemi : array-like, pandas.Series, or str
+            ``maps_method="pasta"`` only: ``"L"``/``"R"``/None per parcel (a Series is
+            matched to the parcel labels), or ``"L"``/``"R"`` for single-hemisphere data.
+            Default: from the parcel labels.
+        maps_coords : array-like of shape (n_parcels, 3)
+            ``maps_method="pasta"`` only: parcel coordinates. Default: the
+            parcellation's centroids (required without a parcellation).
+        maps_use_dist_mat : bool
+            ``maps_method="pasta"`` only: use the parcellation's distance matrix (or
+            ``dist_mat``) instead of Euclidean distances between centroids. Default
+            False. Other ``maps_*`` kwargs (e.g. ``maps_qd``, ``maps_nugget``,
+            ``maps_max_nfev``) go to ``pasta.pasta``.
         distmat_centroids : bool
             ``distmat_*`` kwargs → distance-matrix generation (``_get_dist_mat``).
             Use centroids for CV distance matrix. Default False.
@@ -3204,8 +3271,25 @@ class NiSpace:
             lgr.critical_raise(f"'what' must be list, tuple, or string, not {type(what)}",
                                ValueError)
 
+        ## PaSTA: parametric test instead of null maps (see _permute_pasta)
+        _is_pasta = False
+        if maps_method is not None:
+            _pasta_label = _maps_null_label(maps_method)
+            if "pasta" in _pasta_label.split("+"):
+                if _pasta_label != "pasta":
+                    lgr.critical_raise(
+                        f"maps_method={maps_method!r}: PaSTA is a parametric test and cannot be "
+                        "combined with null maps in a cortex/subcortex pair. Use "
+                        "maps_method='pasta' alone.", ValueError)
+                if what != ["maps"]:
+                    lgr.critical_raise(
+                        f"maps_method='pasta' only works with what='maps' (got {what}). PaSTA "
+                        "replaces null maps and cannot be combined with group, set or pair "
+                        "permutation.", ValueError)
+                _is_pasta = True
+
         ## map permutation: raise early only when parc is genuinely needed
-        if "maps" in what and self._parc is None:
+        if "maps" in what and self._parc is None and not _is_pasta:
             _has_nulls    = maps_nulls is not None or (self._nulls.get("maps_null") is not None)
             _has_dist     = dist_mat is not None
             _is_spin      = maps_method in _SPIN_METHODS if maps_method else False
@@ -3246,6 +3330,7 @@ class NiSpace:
         lgr.info(f"Permutation of: {perm_info}.")
 
         ## resolve n_perm: None/"auto" -> inherit from provided null maps, else 10000
+        _n_perm_arg = n_perm
         if n_perm is None or (isinstance(n_perm, str) and n_perm == "auto"):
             if "maps" in what and maps_nulls is not None:
                 n_perm = _null_maps_n_perm(maps_nulls)
@@ -3268,6 +3353,27 @@ class NiSpace:
             rank = _rank_kwarg
         if "spearman" in method:
             rank = True
+        if _is_pasta:
+            if method not in ("pearson", "spearman"):
+                lgr.critical_raise(
+                    f"maps_method='pasta' supports the 'pearson' and 'spearman' colocalization "
+                    f"methods, not '{method}'. PaSTA tests a bivariate correlation; partial and "
+                    "multivariate methods need null maps.", ValueError)
+            if xsea:
+                lgr.critical_raise(
+                    "maps_method='pasta' does not support XSEA: set-level statistics need null "
+                    "maps.", ValueError)
+            if self._binary_y:
+                lgr.critical_raise(
+                    "maps_method='pasta' does not support binary_y=True: PaSTA's variogram model "
+                    "assumes continuous, Gaussian maps.", ValueError)
+            if maps_nulls is not None:
+                lgr.critical_raise(
+                    "maps_method='pasta' does not use null maps; do not pass maps_nulls.",
+                    ValueError)
+            # maps_* kwargs belong to PaSTA (k, hemi, coords, use_dist_mat, brain-pasta options)
+            pasta_kwargs = {k.removeprefix("maps_"): kwargs.pop(k)
+                            for k in [k for k in kwargs if k.startswith("maps_")]}
 
         # specific settings via kwargs
         # distance matrix generation 
@@ -3294,7 +3400,7 @@ class NiSpace:
             maps_kwargs[k.removeprefix("maps_")] = kwargs.pop(k)
         # resolve null_method and null_space from parcellation -- only for map nulls; for
         # groups/sets/pairs this would log a misleading default and load/fit the null space
-        if "maps" in what:
+        if "maps" in what and not _is_pasta:
             if self._parc is not None:
                 null_space_result = self._parc.get_null_space()
                 _is_split_strategy = isinstance(null_space_result[0], tuple)
@@ -3425,6 +3531,19 @@ class NiSpace:
         # "rho" regardless of r_to_z, applying rho_to_z() on the fly only when the stored
         # value isn't already on that scale (r_to_z=False) -- never a double-transform.
         _rho_already_z = self._coloc_kwargs_by_method.get(method, {}).get("r_to_z", True)
+
+        ## PaSTA — early return, parametric test instead of null maps
+        if _is_pasta:
+            return self._permute_pasta(
+                method=method, X_reduction=X_reduction, Y_transform=Y_transform, rank=rank,
+                zy_matched=zy_matched, regress_z=regress_z, X_obs=_X_obs,
+                Y_obs=_Y_trans_obs if Y_transform else _Y_obs, maps_which=maps_which,
+                pasta_kwargs=pasta_kwargs, dist_mat=dist_mat, dist_mat_kwargs=dist_mat_kwargs,
+                p_tails=p_tails, pooled_p=pooled_p,
+                n_perm_given=_n_perm_arg not in (None, "auto"),
+                memmap_path=memmap_path, seed=seed, n_proc=n_proc, store=store,
+                force_dict=force_dict,
+            )
 
         ## pairs permutation (SPICE) — early return, bypasses null-map generation
         if what == ["pairs"]:
@@ -4442,8 +4561,164 @@ class NiSpace:
             else:
                 k = list(p_data.keys())[0]
                 return p_data[k], _colocs_null[k]
-    
-    
+
+    def _permute_pasta(self, method, X_reduction, Y_transform, rank, zy_matched, regress_z,
+                       X_obs, Y_obs, maps_which, pasta_kwargs, dist_mat, dist_mat_kwargs, p_tails,
+                       pooled_p, n_perm_given, memmap_path, seed, n_proc, store, force_dict):
+        """permute(what="maps", maps_method="pasta"): PaSTA p-values (stats.pasta.pasta_p)
+        stored under the maps-permutation key with null field "pasta". No null distribution
+        is created."""
+        lgr.info("Testing colocalizations with PaSTA (parametric spatial correlation test; "
+                 "Liu & Zalesky, 2027) instead of null maps.")
+        if regress_z:
+            lgr.critical_raise(
+                f"maps_method='pasta' cannot test colocalizations with Z regressed out "
+                f"(regress_z='{regress_z}'). Use null maps for (semi-)partial correlations.",
+                ValueError)
+        ignored = [name for name, given in (
+            ("n_perm", n_perm_given),
+            ("pooled_p", pooled_p not in ("auto", None, False)),
+            ("memmap_path", memmap_path is not None),
+        ) if given]
+        if ignored:
+            lgr.info(f"PaSTA uses no permutations; ignoring {', '.join(ignored)}.")
+        if pooled_p not in ("auto", None, False):
+            lgr.warning("PaSTA gives one p-value per Y × X pair; pooled_p is not applied.")
+
+        pasta_kwargs = dict(pasta_kwargs)
+        k = pasta_kwargs.pop("k", 1.0)
+        try:
+            k = float(k)
+        except (TypeError, ValueError):
+            lgr.critical_raise(f"maps_k must be a number in [0, 1], got {k!r}.", ValueError)
+        if not 0 <= k <= 1:
+            lgr.critical_raise(f"maps_k must be in [0, 1], got {k}.", ValueError)
+        hemi = pasta_kwargs.pop("hemi", None)
+        coords = pasta_kwargs.pop("coords", None)
+        use_dist_mat = pasta_kwargs.pop("use_dist_mat", False)
+        labels = X_obs.columns
+
+        # coordinates
+        if coords is None:
+            if self._parc is None:
+                lgr.critical_raise(
+                    "maps_method='pasta' needs parcel coordinates: provide a parcellation "
+                    "(NiSpace(parcellation=...)) or maps_coords=<array (n_parcels, 3)>.",
+                    ValueError)
+            coords = self._parc.get_centroids()
+        coords = np.asarray(coords, dtype=float)
+        if coords.shape != (len(labels), 3):
+            lgr.critical_raise(
+                f"PaSTA coordinates have shape {coords.shape}, expected ({len(labels)}, 3).",
+                ValueError)
+
+        # hemispheres
+        if hemi is None:
+            if self._parc is not None and list(labels) == [str(l) for l in self._parc.get_labels()]:
+                hemi, hemi_src = self._parc.get_parcel_hemi(return_source=True)
+            else:
+                hemi, hemi_src = hemi_from_labels(labels), "labels"
+            if hemi_src == "bilateral":
+                hemi = None  # bilateral (L/R averaged) parcellation: one "hemisphere"
+            elif all(h is None for h in hemi):
+                lgr.critical_raise(
+                    "maps_method='pasta': cannot tell the hemispheres from the parcel labels "
+                    "(no 'hemi-L'/'hemi-R' prefixes) or a parcellation. Pass maps_hemi: an "
+                    "array with 'L', 'R' or None per parcel, or 'L'/'R' if all data are from "
+                    "one hemisphere.", ValueError)
+            elif hemi_src == "image":
+                lgr.info(
+                    "The parcel labels have no 'hemi-L'/'hemi-R' prefixes: hemispheres are taken "
+                    "from the parcellation image (volume parcels by the side holding most of "
+                    "their voxels). Midline structures (e.g. brainstem, vermis) are thereby "
+                    "assigned to a hemisphere; pass maps_hemi with None for them to leave them "
+                    "out of the test.")
+        elif isinstance(hemi, pd.Series):
+            hemi = hemi.reindex(labels).to_numpy(dtype=object)
+        try:
+            hemi = None if hemi is None else _parse_pasta_hemi(hemi, len(labels))
+        except ValueError as e:
+            lgr.critical_raise(f"maps_hemi: {e}", ValueError)
+        if hemi is not None:
+            n_l, n_r = int((hemi == "L").sum()), int((hemi == "R").sum())
+            n_none = len(hemi) - n_l - n_r
+            if n_none:
+                lgr.info(f"{n_none} parcel(s) without a hemisphere (e.g. midline structures) "
+                         "are left out of the PaSTA test; the stored colocalizations include "
+                         "them.")
+            mode = "bilateral" if (n_l and n_r) else "single"
+        else:
+            mode = "single"
+        if mode == "bilateral":
+            lgr.info(f"Bilateral PaSTA: tests within each hemisphere ({n_l} left, {n_r} right "
+                     f"parcels) and combines them, assuming correlation k = {k} between the "
+                     "hemispheres' test statistics. P-values test the combined "
+                     "within-hemisphere correlation.")
+        else:
+            lgr.info("Single-hemisphere PaSTA on all parcels.")
+
+        # optional distance matrix instead of Euclidean distances between centroids
+        D = None
+        if dist_mat is not None or use_dist_mat:
+            D = dist_mat if dist_mat is not None else self._get_dist_mat(**dist_mat_kwargs)
+            if isinstance(D, (tuple, list, dict)) or np.asarray(D).shape != (len(labels),) * 2:
+                lgr.critical_raise(
+                    "PaSTA needs one (n_parcels, n_parcels) distance matrix; this "
+                    "parcellation's distance matrix is split (e.g. per hemisphere). Use the "
+                    "default Euclidean distances between centroids.", ValueError)
+            lgr.info("Using the distance matrix instead of Euclidean distances.")
+        if seed is not None and "random_state" not in pasta_kwargs:
+            pasta_kwargs["random_state"] = int(seed)
+
+        # p tail
+        if isinstance(p_tails, dict):
+            p_tails = p_tails.get("rho", "two")
+        p_tails = p_tails or "two"
+
+        p, det = pasta_p(
+            np.asarray(X_obs, dtype=float), np.asarray(Y_obs, dtype=float), coords, hemi=hemi,
+            method=method, k=k, p_tails=p_tails, D=D, n_proc=n_proc or 1,
+            return_details=True, **pasta_kwargs)
+
+        # report
+        ok = det["status"] == "ok"
+        if ok.any():
+            nef = det["nef_hemi"][ok] if mode == "bilateral" else det["nef"][ok]
+            lgr.info(f"PaSTA effective sample size{' per hemisphere' if mode == 'bilateral' else ''}: "
+                     f"median {np.median(nef):.1f} (range {np.min(nef):.1f}-{np.max(nef):.1f}) "
+                     f"of {len(labels)} parcels.")
+        bad = np.argwhere(~ok)
+        if len(bad):
+            def _pair(i_y, i_x):
+                return f"'{Y_obs.index[i_y]}' × '{X_obs.index[i_x]}'"
+            neff = [(i, j) for i, j in bad if det["status"][i, j] == "neff"]
+            err = [(i, j) for i, j in bad if det["status"][i, j] == "error"]
+            if neff:
+                lim = "3 in a hemisphere" if mode == "bilateral" else "2"
+                lgr.warning(
+                    f"PaSTA: effective sample size <= {lim} for {len(neff)} map pair(s), p = NaN "
+                    f"(e.g. {', '.join(_pair(i, j) for i, j in neff[:3])}). Too few parcels or "
+                    "too smooth maps for this test.")
+            if err:
+                lgr.warning(
+                    f"PaSTA failed for {len(err)} map pair(s), p = NaN "
+                    f"(e.g. {_pair(*err[0])}: {det['msg'][err[0][0], err[0][1]]}).")
+
+        p_df = pd.DataFrame(p, index=Y_obs.index, columns=X_obs.index, dtype=self._dtype)
+        p_data = {"rho": p_df}
+        if store:
+            perm = "".join(maps_which).lower() + "maps"
+            self._p_colocs[_get_df_string(
+                "p", xdimred=X_reduction, ytrans=Y_transform, method=method, stat="rho",
+                xsea=False, perm=perm, null="pasta", pooled_p=False)] = p_df
+            self._set_last(method=method, X_reduction=X_reduction, Y_transform=Y_transform,
+                           xsea=False, rank=rank, zy_matched=zy_matched, regress_z=regress_z,
+                           perm=perm, pooled_p=False, maps_method="pasta")
+            if self._return_self:
+                return self
+        return p_data if force_dict else p_df
+
+
     # CORRECT ======================================================================================
 
     def correct_p(self, mc_method="fdr_bh",
@@ -4600,6 +4875,20 @@ class NiSpace:
         mc_key = mc_method.replace("_", "").replace("-", "").lower()
 
         p_corr = dict()
+
+        # null-distribution-based corrections have nothing to work with for PaSTA p-values
+        _needs_nulls = (mc_method in {"maxT", "step_maxT", "minP", "step_minP"}
+                        or _parse_kminp(mc_method) is not None)
+        if _needs_nulls:
+            p_pasta = [s for s in p_strs if _parse_df_string(s).get("null") == "pasta"]
+            if p_pasta:
+                p_strs = [s for s in p_strs if s not in p_pasta]
+                msg = (f"'{mc_method}' needs null distributions, which PaSTA "
+                       "(maps_method='pasta') does not produce. Use e.g. 'fdr_bh', 'holm' or "
+                       "'bonferroni' for PaSTA p-values.")
+                if not p_strs:
+                    lgr.critical_raise(msg, ValueError)
+                lgr.warning(msg + f" Skipping {len(p_pasta)} PaSTA result(s).")
 
         if _is_empirical_mc(mc_method):
             for p_str in p_strs:
@@ -4857,6 +5146,16 @@ class NiSpace:
                  "distribution. ***")
         lgr.info(f"Z-score method: {'robust (median/MAD)' if z_method == 'robust' else 'standard (mean/SD)'}.")
 
+        _pasta_keys = [k for k in self._p_colocs
+                       if "mc-none" in k and _parse_df_string(k).get("null") == "pasta"
+                       and (coloc_method is None or f"coloc-{coloc_method.lower()}" in k)]
+        _null_keys = [k for k in self._nulls["_colocs"]
+                      if coloc_method is None or f"coloc-{coloc_method.lower()}" in k]
+        if _pasta_keys and not _null_keys:
+            lgr.critical_raise(_PASTA_NO_NULLS, _NoNullDistributionError)
+        if _pasta_keys:
+            lgr.info(f"Skipping {len(_pasta_keys)} PaSTA result(s) (maps_method='pasta'): no "
+                     "null distribution to normalize against.")
         if not self._nulls["_colocs"]:
             lgr.critical_raise(
                 "No null colocalizations found. "
@@ -5044,7 +5343,7 @@ class NiSpace:
             _perm = self._resolve_permute_what(
                 permute_what, method, False, X_reduction, Y_transform,
                 self._resolve_pooled_p(None, method, permute_what, False, X_reduction,
-                                       Y_transform))
+                                       Y_transform, maps_method=maps_method))
             _wanted = [(None, _p_label())]
             if mc:
                 _mc_lab = mc_method or _get_correct_mc_method(mc).replace("_", "").replace("-", "")
@@ -5361,7 +5660,7 @@ class NiSpace:
             permute_what = self._resolve_permute_what(
                 permute_what, method, xsea, X_reduction, Y_transform,
                 self._resolve_pooled_p(None, method, permute_what, xsea, X_reduction,
-                                       Y_transform))
+                                       Y_transform, maps_method=maps_method))
 
         # TODO (first non-dev release): remove sort_colocs parameter entirely
         if sort_colocs:
@@ -5462,7 +5761,12 @@ class NiSpace:
                 else:
                     colocalizations_dict, nulls_dict = coloc_dicts, None
                 if plot_nulls and nulls_dict is None:
-                    lgr.warning("No nulls found. Not plotting null distributions.")
+                    _null_used = self._last_settings.get("maps_method") if maps_method is None \
+                        else _maps_null_label(maps_method)
+                    if _null_used == "pasta" and "maps" in str(permute_what):
+                        lgr.info("PaSTA has no null distribution; plotting without nulls.")
+                    else:
+                        lgr.warning("No nulls found. Not plotting null distributions.")
                     plot_nulls = False
 
         else:
@@ -5642,6 +5946,8 @@ class NiSpace:
                         sorted_labels = sv.sort_values(ascending=_ascending).index.tolist()
                         orig_labels = list(colocalizations_dict[stat].columns)
                         _sort_order = [orig_labels.index(l) for l in sorted_labels]
+                except _NoNullDistributionError:
+                    raise
                 except Exception as e:
                     lgr.warning(f"Could not compute sort order for sort_by='{sort_by}': {e}")
 
@@ -6086,11 +6392,13 @@ class NiSpace:
             if normalized:
                 perm = self._get_last(perm=perm)
                 pooled_p = self._resolve_pooled_p(pooled_p, method, perm, xsea, X_reduction,
-                                                  Y_transform)
+                                                  Y_transform, maps_method=maps_method)
                 perm =self._resolve_permute_what(perm, method, xsea, X_reduction, Y_transform,
                                                   pooled_p)
                 null = self._resolve_null(maps_method, method, perm, xsea, X_reduction,
                                           Y_transform, pooled_p)
+                if null == "pasta":
+                    lgr.critical_raise(_PASTA_NO_NULLS, _NoNullDistributionError)
                 if stats is None:
                     stats = _get_coloc_stats(method, permuted_only=True)
                 elif isinstance(stats, str):
@@ -6154,7 +6462,7 @@ class NiSpace:
 
             if get_nulls:
                 pooled_p = self._resolve_pooled_p(pooled_p, method, nulls_permute_what, xsea,
-                                                  X_reduction, Y_transform)
+                                                  X_reduction, Y_transform, maps_method=maps_method)
                 nulls_permute_what = self._resolve_permute_what(
                     nulls_permute_what, method, xsea, X_reduction, Y_transform, pooled_p)
                 null = self._resolve_null(maps_method, method, nulls_permute_what, xsea,
@@ -6202,7 +6510,10 @@ class NiSpace:
                         null=null,
                         pooled_p=pooled_p,
                     )
-                    if null_str not in self._nulls["_colocs"].keys():
+                    if null == "pasta":
+                        lgr.info("PaSTA (maps_method='pasta') is a parametric test and has no "
+                                 "null distribution.")
+                    elif null_str not in self._nulls["_colocs"].keys():
                         available = "\n".join(list(self._nulls["_colocs"].keys()))
                         lgr.error(f"Null colocalizations for '{null_str}' not found! Available: {available}")
                     else:
@@ -6237,7 +6548,7 @@ class NiSpace:
                 if len(out)==1:
                     out = out[stats[0]]
                 
-                    if "out_null" in locals():
+                    if "out_null" in locals() and out_null is not None:
                         out_null = out_null[stats[0]]
         
             string = print_arg_pairs(method=method, xsea=xsea, X_reduction=X_reduction, 
@@ -6315,7 +6626,7 @@ class NiSpace:
                 perm=permute_what,
             )
             pooled_p = self._resolve_pooled_p(pooled_p, method, permute_what, xsea, X_reduction,
-                                              Y_transform)
+                                              Y_transform, maps_method=maps_method)
 
             if mc_method is not None:
                 mc_method = _get_correct_mc_method(mc_method).replace("-", "").replace("_", "")
@@ -6936,7 +7247,7 @@ class NiSpace:
         return found[0]
 
     def _resolve_pooled_p(self, pooled_p, method, permute_what, xsea=False, X_reduction=None,
-                          Y_transform=None):
+                          Y_transform=None, maps_method=None):
         """Resolve pooled_p=None for a getter. The last-used pooled_p belongs to the last
         permute() call, whose permutation type may differ from the requested one (e.g.,
         permute("groups") forces "mean", while an earlier permute("maps") may be unpooled).
@@ -6945,6 +7256,8 @@ class NiSpace:
         caller raises its usual "not found" error."""
         if pooled_p is not None:
             return pooled_p
+        if maps_method is not None and _maps_null_label(maps_method) == "pasta":
+            return False  # PaSTA p-values are always per Y x X pair
         last = self._get_last(pooled_p=None)
         if not isinstance(permute_what, str):
             return last

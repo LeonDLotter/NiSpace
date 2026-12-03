@@ -116,6 +116,40 @@ def test_select_hemi(fake_parcellation, grid, lab, hemi, offset):
     np.testing.assert_array_equal(kept, np.r_[0, offset + 1:offset + N_HEMI + 1])
 
 
+def test_get_parcel_hemi(fake_parc_data):
+    """Labels when they carry hemi-L/R prefixes, else the image (x-sign majority); the
+    midline column is unlabelled in the fake, so both sources agree on all 24 parcels."""
+    img, labels, grid = fake_parc_data
+    truth = np.array(["L"] * N_HEMI + ["R"] * N_HEMI, dtype=object)
+
+    def parc(lab):
+        return Parcellation.from_path(img, space="MNI152NLin6Asym", labels=lab,
+                                      dist_mat=grid["dist_mat"], symmetric=True, name="fake",
+                                      verbose=False)
+
+    hemi, src = parc(labels).get_parcel_hemi(return_source=True)
+    assert src == "labels" and list(hemi) == list(truth)
+    # a label without prefix: None from labels, a side from the image
+    lab = list(labels)
+    lab[0] = "vermis"
+    p = parc(lab)
+    assert p.get_parcel_hemi()[0] is None
+    assert p.get_parcel_hemi(source="image")[0] == "L"
+    # no prefixes at all -> image
+    hemi, src = parc([f"region{i}" for i in range(len(labels))]).get_parcel_hemi(return_source=True)
+    assert src == "image" and list(hemi) == list(truth)
+    hemi, src = parc(None).get_parcel_hemi(return_source=True)
+    assert src == "image" and list(hemi) == list(truth)
+    with pytest.raises(ValueError, match="source"):
+        p.get_parcel_hemi(source="data")
+
+
+def test_get_parcel_hemi_bilateral(fake_parcellation):
+    fake_parcellation.make_bilateral()
+    hemi, src = fake_parcellation.get_parcel_hemi(return_source=True)
+    assert src == "bilateral" and all(h is None for h in hemi) and len(hemi) == N_HEMI
+
+
 def test_make_bilateral_pools_hemispheres(fake_parcellation, grid, lab, fake_maps):
     fake_parcellation.make_bilateral()
     assert list(fake_parcellation._labels) == [f"p{i}" for i in range(N_HEMI)]

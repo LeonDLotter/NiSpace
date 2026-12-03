@@ -169,6 +169,28 @@ def _lower_strip_ws(string):
         raise TypeError("Provide string input!")
     
 
+def hemi_from_labels(labels):
+    """Hemisphere per parcel from NiSpace labels (``"hemi-L_..."`` / ``"hemi-R_..."``).
+
+    Parameters
+    ----------
+    labels : array-like of str
+
+    Returns
+    -------
+    np.ndarray of object
+        ``"L"``, ``"R"``, or ``None`` (no hemisphere prefix, e.g. midline structures).
+    """
+    out = np.full(len(labels), None, dtype=object)
+    for i, lab in enumerate(labels):
+        lab = str(lab)
+        if lab.startswith("hemi-L"):
+            out[i] = "L"
+        elif lab.startswith("hemi-R"):
+            out[i] = "R"
+    return out
+
+
 _DF_STRING_FIELDS = ["xdimred", "ytrans", "coloc", "stat", "xsea", "perm", "null", "pooled", "mc"]
 
 

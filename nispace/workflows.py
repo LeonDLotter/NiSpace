@@ -402,8 +402,8 @@ def colocalization(y,
             nsp.correct_p(**{"mc_method": mc_m} | correct_p_kwargs)
         status["correct_p"] = True
 
-    ## ZSCORE
-    if normalize_colocalizations and n_perm:
+    ## ZSCORE (not for PaSTA, which has no null distribution)
+    if normalize_colocalizations and n_perm and nsp._last_settings.get("maps_method") != "pasta":
         try:
             nsp.normalize_colocalizations()
         except Exception as e:
@@ -812,8 +812,8 @@ def group_colocalization(y, design,
             nsp.correct_p(**{"mc_method": mc_m, "verbose": verbose} | correct_p_kwargs)
         status["correct_p"] = True
 
-    ## ZSCORE
-    if normalize_colocalizations and n_perm:
+    ## ZSCORE (not for PaSTA, which has no null distribution)
+    if normalize_colocalizations and n_perm and nsp._last_settings.get("maps_method") != "pasta":
         try:
             nsp.normalize_colocalizations()
         except Exception as e:

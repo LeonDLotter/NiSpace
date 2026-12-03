@@ -12,7 +12,7 @@ from ..nulls import (
     find_parcel_hemispheres, get_distance_matrix,
 )
 from ..io import load_distmat, load_spinmat, load_img, load_labels
-from ..utils.utils import set_log, relabel_nifti_parc, relabel_gifti_parc
+from ..utils.utils import set_log, relabel_nifti_parc, relabel_gifti_parc, hemi_from_labels
 from .constants import (_NULL_DEFAULT_COMBINED, _NULL_DEFAULT_CX_SURF, _NULL_DEFAULT_CX_VOL,
                         _SPACE_DEFAULT_VOL)
 
@@ -1597,6 +1597,51 @@ class Parcellation:
         """
         space = space or self._space
         return self._hemi_dict.get(space)
+
+    def get_parcel_hemi(self, space=None, source="auto", return_source=False):
+        """Hemisphere of each parcel, in label order: ``"L"``, ``"R"``, or None.
+
+        Parameters
+        ----------
+        space : str, optional
+            Space whose image is used with ``source="image"``. Default: the space of
+            :meth:`get_centroids`.
+        source : {"auto", "labels", "image"}, default "auto"
+            ``"labels"``: from the label prefixes ``hemi-L_``/``hemi-R_`` (NiSpace
+            convention); parcels without a prefix (e.g. midline structures) get None.
+            ``"image"``: from the image, as in :meth:`get_idc_byhemi`: surface parcels by
+            their hemisphere's file, volume parcels by the side (sign of x) that holds most
+            of their voxels, so every parcel gets a side, midline structures included.
+            ``"auto"``: labels if any label has a prefix, else the image.
+            Bilateral parcellations (:meth:`make_bilateral`) give None for every parcel.
+        return_source : bool, default False
+            Also return the source used: ``"labels"``, ``"image"`` or ``"bilateral"``.
+
+        Returns
+        -------
+        np.ndarray of object, shape (n_parcels,)
+            Optionally with the source as a second element.
+        """
+        if source not in ("auto", "labels", "image"):
+            lgr.critical_raise(f"source must be 'auto', 'labels' or 'image', not '{source}'.",
+                               ValueError)
+        n = len(self._labels)
+        if self._bilateral:
+            out, used = np.full(n, None, dtype=object), "bilateral"
+        else:
+            from_labels = hemi_from_labels(self._labels)
+            if source == "labels" or (source == "auto"
+                                      and any(h is not None for h in from_labels)):
+                out, used = from_labels, "labels"
+            else:
+                space = space or self._centroid_space()
+                self.get_image(space)
+                self._fit_space(space)
+                out, used = np.full(n, None, dtype=object), "image"
+                for h, idc in self.get_idc_byhemi(space).items():
+                    if idc is not None and len(idc):
+                        out[np.asarray(idc, dtype=int)] = h
+        return (out, used) if return_source else out
 
     def get_idc_byhemi(self, space=None):
         """Return ``{'L': array, 'R': array}`` of parcel indices for *space* (default: active space).
