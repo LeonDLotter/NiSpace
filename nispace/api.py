@@ -3052,7 +3052,8 @@ class NiSpace:
                 n_proc=None, seed=None, store=True, verbose=None, force_dict=False,
                 **kwargs):
         """
-        Estimate exact non-parametric p-values via permutation testing.
+        Estimate exact non-parametric p-values via permutation testing, or parametric
+        p-values with PaSTA (``maps_method="pasta"``).
 
         Parameters
         ----------
@@ -3289,7 +3290,6 @@ class NiSpace:
 
         """
         verbose = set_log(lgr, self._verbose if verbose is None else verbose)
-        lgr.info("*** NiSpace.permute() - Estimate exact non-parametric p values. ***")
         _seed_requested = seed  # cached group nulls are reused for any seed unless one is given
         seed = seed if seed is not None else self._seed
 
@@ -3324,6 +3324,10 @@ class NiSpace:
                         "replaces null maps and cannot be combined with group, set or pair "
                         "permutation.", ValueError)
                 _is_pasta = True
+        if _is_pasta:
+            lgr.info("*** NiSpace.permute() - Estimate parametric p values (PaSTA). ***")
+        else:
+            lgr.info("*** NiSpace.permute() - Estimate exact non-parametric p values. ***")
 
         ## map permutation: raise early only when parc is genuinely needed
         if "maps" in what and self._parc is None and not _is_pasta:

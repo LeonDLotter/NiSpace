@@ -20,6 +20,10 @@ There is currently no dedicated toolbox paper for ``NiSpace``; a preprint is exp
   * ``"alexander_bloch"``: :cite:`alexander_bloch2018`
   * ``"vasa"``: :cite:`vasa2018`
   * ``"hungarian"``: :cite:`kuhn1955` (assignment algorithm); popularized for spin tests by :cite:`vasa2018`
+* If you use the parametric spatial correlation test instead of null maps (``maps_method="pasta"``):
+
+  * PaSTA: :cite:`liu2027pasta`; implemented via `brain-pasta <https://github.com/yuanzhel94/PaSTA>`_ (PolyForm Noncommercial License 1.0.0), including its bilateral (hemisphere-wise) combination
+  * Effective sample size: :cite:`dutilleul1993`
 * If you use MNI space transform functionality (``mni_to_mni``):
 
   * EasyReg: :cite:`iglesias2023`

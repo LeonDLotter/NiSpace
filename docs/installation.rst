@@ -49,6 +49,7 @@ However, to avoid this, you can install them directly with the other dependencie
 
 All non-default null models will be kept as optional dependencies.
 The default null model, `moran`, was copied from `BrainSpace <https://github.com/MICA-MNI/BrainSpace/blob/master/brainspace/null_models/moran.py>`_ and integrated into NiSpace to avoid BrainSpace and vtk as dependencies.
+The parametric alternative to null maps, PaSTA (``maps_method="pasta"``), is installed as a dependency (`brain-pasta <https://github.com/yuanzhel94/PaSTA>`_, pure Python). It is licensed under the PolyForm Noncommercial License 1.0.0, which like NiSpace's own license does not cover commercial use.
 
 
 .. _installation_manual:

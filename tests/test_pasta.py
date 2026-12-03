@@ -378,3 +378,12 @@ def test_custom_parcellation_uses_parcellation_hemispheres(fake_parc_data, fake_
         assert p.iloc[0, 0] == pytest.approx(fit.pef, rel=1e-5)
     else:
         assert np.isnan(p.iloc[0, 0])
+
+
+def test_log_header_says_parametric(data, caplog):
+    X, Y, coords, _ = data
+    nsp = _nsp(X, Y)
+    with caplog.at_level(logging.INFO):
+        nsp.permute("maps", maps_method="pasta", maps_coords=coords, verbose=True)
+    assert "Estimate parametric p values (PaSTA)" in caplog.text
+    assert "non-parametric" not in caplog.text

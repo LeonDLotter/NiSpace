@@ -167,6 +167,20 @@ API Reference
    kminP_correction
 
 
+.. _api_stats_pasta:
+
+:mod:`nispace.stats.pasta` – Parametric spatial correlation test (PaSTA)
+-------------------------------------------------------------------------
+.. currentmodule:: nispace.stats.pasta
+
+.. autosummary::
+   :template: function.rst
+   :toctree: generated/
+
+   pasta_p
+   hemi_from_labels
+
+
 .. _api_io:
 
 :mod:`nispace.io` – Imaging data input

@@ -85,14 +85,19 @@ question, keep the default null (Y permuted or group labels permuted).
 
 ## 4. Rules for valid analyses
 
-1. **Never report a parametric p-value for a correlation between brain maps.** Neighbouring
-   regions are not independent (spatial autocorrelation), so parametric p-values are far too
-   small. Always use a null model (`permute()` or a workflow with `n_perm > 0`).
+1. **Never report a standard parametric p-value for a correlation between brain maps.**
+   Neighbouring regions are not independent (spatial autocorrelation), so textbook p-values
+   are far too small. Always use a null model (`permute()` or a workflow with `n_perm > 0`),
+   or PaSTA (`permute("maps", maps_method="pasta")`), a parametric test that models the
+   spatial autocorrelation of each map.
 2. **Choose the null model to fit the design and say what it preserves.** With subject-level
    data, group-label permutation uses the real data's structure. Spatial nulls preserve
    smoothness, and depending on the method also e.g. the offset between cortex and subcortex
-   (when cortex and subcortex are randomized separately) or a dominant gradient. When the
-   conclusion depends on the null, check it with a second null method and report both.
+   (when cortex and subcortex are randomized separately) or a dominant gradient. PaSTA
+   assumes Gaussian maps with stationary, isotropic autocorrelation within each hemisphere,
+   tests the combined within-hemisphere correlation, and gives no null distribution (no
+   maxT/minP correction, no z-scores against nulls). When the conclusion depends on the
+   null, check it with a second null method and report both.
    With between-subject covariates (`clean_y()` or the workflows' `design`), group-label
    permutation uses the Freedman–Lane procedure, so covariates associated with group are
    accounted for. Pass the site as a categorical covariate; data harmonized before NiSpace
@@ -283,6 +288,10 @@ These are not settled in the field (or in NiSpace); mention them where they affe
   data. When one gradient dominates a map, some nulls barely vary. Separating cortex and
   subcortex in the null removes their mean difference from the test. Parcel size and position
   can affect null variance.
+- **Parametric tests (PaSTA).** How strongly the two hemispheres' tests depend on each other
+  is not estimated: the default assumes full dependence, which is conservative when maps
+  are only partly symmetric. With subcortex, rough maps can still give too many false
+  positives, because cortex and subcortex share one variogram model.
 - **Spatial covariates.** Controlling for gray-matter density or spatial axes can remove
   confounding, but also real signal when the biology itself follows that axis. Which covariate
   is appropriate is a scientific decision.
@@ -383,7 +392,9 @@ Overview with links to the API reference: [Beyond spatial correlation](https://n
 
 ## 12. Licenses and logo
 
-Three separate licenses apply; tell the user which ones matter for their use.
+Three separate licenses apply; tell the user which ones matter for their use. Dependencies
+have their own licenses; note that `brain-pasta` (PaSTA, `maps_method="pasta"`) is under the
+PolyForm Noncommercial License 1.0.0.
 
 - **Toolbox code:** [CC BY-NC-SA 4.0](LICENSE) (attribution, non-commercial, share-alike).
   This is not a permissive open-source license such as MIT: commercial use is not covered, and
