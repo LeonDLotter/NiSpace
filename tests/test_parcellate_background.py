@@ -311,7 +311,7 @@ def _make_nsp():
         parcellation=_parc_img(), parcellation_space="MNI152NLin6Asym",
         parcellation_labels=["p1", "p2", "p3"],
         data_space="MNI152NLin6Asym",
-        standardize=False, verbose=False, n_proc=1, return_self=True,
+        standardize=False, verbose=False, n_proc=1,
     )
 
 
@@ -404,7 +404,7 @@ def _make_nsp_binary_y():
         parcellation=_parc_img(), parcellation_space="MNI152NLin6Asym",
         parcellation_labels=["p1", "p2", "p3"],
         data_space="MNI152NLin6Asym",
-        standardize=False, verbose=False, n_proc=1, return_self=True,
+        standardize=False, verbose=False, n_proc=1,
         binary_y=True,
     )
 
@@ -464,7 +464,7 @@ def test_input_kwargs_z_independent_of_x():
         parcellation=_parc_img(), parcellation_space="MNI152NLin6Asym",
         parcellation_labels=["p1", "p2", "p3"],
         data_space="MNI152NLin6Asym",
-        standardize=False, verbose=False, n_proc=1, return_self=True,
+        standardize=False, verbose=False, n_proc=1,
     )
     nsp.fit(background_value={"x": 0.0, "z": False})
     Z = nsp.get_z()

@@ -439,7 +439,7 @@ def test_iter_null_map_batches_random_method_matches_unbatched(
 
 def _make_nsp(x_df, y_df, z_df=None, method="pearson", **coloc_kwargs):
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method, verbose=False, **coloc_kwargs)
     return nsp
@@ -460,11 +460,13 @@ def fastpath_x_frames(rng):
 def test_permute_maps_x_univariate_batched_matches_unbatched(fastpath_x_frames):
     x_df, y_df = fastpath_x_frames
     nsp_b = _make_nsp(x_df, y_df, method="pearson")
-    pb = nsp_b.permute("maps", maps_which="X", maps_method="random", n_perm=50, seed=123,
-                       maps_batch_size=5, pooled_p=False, verbose=False)
+    nsp_b.permute("maps", maps_which="X", maps_method="random", n_perm=50, seed=123,
+                  maps_batch_size=5, pooled_p=False, verbose=False)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_df, y_df, method="pearson")
-    pu = nsp_u.permute("maps", maps_which="X", maps_method="random", n_perm=50, seed=123,
-                       maps_batch_size=False, pooled_p=False, verbose=False)
+    nsp_u.permute("maps", maps_which="X", maps_method="random", n_perm=50, seed=123,
+                  maps_batch_size=False, pooled_p=False, verbose=False)
+    pu = nsp_u.get_p_values(verbose=False)
     np.testing.assert_allclose(pb.values, pu.values)
     # cache correctness: batched run must NOT leave a stale/full maps_null cache
     assert nsp_b._nulls.get("maps_null") is None
@@ -486,8 +488,7 @@ def test_permute_maps_x_batched_does_not_repeat_large_nullmaps_warning(
     monkeypatch.setattr(nullmaps_module, "_NULLMAPS_WARN_BYTES", 1)
 
     x_df, y_df = fastpath_x_frames  # n_x=23, standardize batching threshold: batch_size=5
-    nsp_b = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, n_proc=1, verbose=False,
-                    return_self=False)  # standardize defaults True -- exercises .standardize()
+    nsp_b = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, n_proc=1, verbose=False)  # standardize defaults True -- exercises .standardize()
     nsp_b.fit()
     nsp_b.colocalize("pearson", verbose=False)
     with caplog.at_level(logging.WARNING):
@@ -496,8 +497,7 @@ def test_permute_maps_x_batched_does_not_repeat_large_nullmaps_warning(
     assert "GB in memory" not in caplog.text
 
     caplog.clear()
-    nsp_u = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, n_proc=1, verbose=False,
-                    return_self=False)
+    nsp_u = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, n_proc=1, verbose=False)
     nsp_u.fit()
     nsp_u.colocalize("pearson", verbose=False)
     with caplog.at_level(logging.WARNING):
@@ -519,11 +519,13 @@ def test_permute_maps_x_batched_rank_true_no_z_does_not_crash(fastpath_x_frames)
     # Z/regress_z involved at all, exactly reproducing the real-data crash condition.
     x_df, y_df = fastpath_x_frames
     nsp_b = _make_nsp(x_df, y_df, z_df=None, method="spearman")
-    pb = nsp_b.permute("maps", maps_which="X", maps_method="random", n_perm=30, seed=9,
-                       maps_batch_size=5, pooled_p=False, verbose=False)
+    nsp_b.permute("maps", maps_which="X", maps_method="random", n_perm=30, seed=9,
+                  maps_batch_size=5, pooled_p=False, verbose=False)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_df, y_df, z_df=None, method="spearman")
-    pu = nsp_u.permute("maps", maps_which="X", maps_method="random", n_perm=30, seed=9,
-                       maps_batch_size=False, pooled_p=False, verbose=False)
+    nsp_u.permute("maps", maps_which="X", maps_method="random", n_perm=30, seed=9,
+                  maps_batch_size=False, pooled_p=False, verbose=False)
+    pu = nsp_u.get_p_values(verbose=False)
     np.testing.assert_allclose(pb.values, pu.values)
 
 
@@ -587,11 +589,13 @@ def fastpath_y_frames(rng):
 def test_permute_maps_y_any_method_batched_matches_unbatched(fastpath_y_frames, method, pooled_p):
     x_df, y_df = fastpath_y_frames
     nsp_b = _make_nsp(x_df, y_df, method=method)
-    pb = nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=40, seed=55,
-                       maps_batch_size=7, pooled_p=pooled_p, verbose=False, force_dict=True)
+    nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=40, seed=55,
+                  maps_batch_size=7, pooled_p=pooled_p, verbose=False, force_dict=True)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_df, y_df, method=method)
-    pu = nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=40, seed=55,
-                       maps_batch_size=False, pooled_p=pooled_p, verbose=False, force_dict=True)
+    nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=40, seed=55,
+                  maps_batch_size=False, pooled_p=pooled_p, verbose=False, force_dict=True)
+    pu = nsp_u.get_p_values(verbose=False)
     assert set(pb.keys()) == set(pu.keys())
     for stat in pb:
         np.testing.assert_allclose(pb[stat].values, pu[stat].values)
@@ -602,11 +606,13 @@ def test_permute_maps_y_batched_rank_true_no_z_does_not_crash(fastpath_y_frames)
     # both branches.
     x_df, y_df = fastpath_y_frames
     nsp_b = _make_nsp(x_df, y_df, z_df=None, method="spearman")
-    pb = nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=9,
-                       maps_batch_size=7, pooled_p=False, verbose=False)
+    nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=9,
+                  maps_batch_size=7, pooled_p=False, verbose=False)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_df, y_df, z_df=None, method="spearman")
-    pu = nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=9,
-                       maps_batch_size=False, pooled_p=False, verbose=False)
+    nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=9,
+                  maps_batch_size=False, pooled_p=False, verbose=False)
+    pu = nsp_u.get_p_values(verbose=False)
     np.testing.assert_allclose(pb.values, pu.values)
 
 
@@ -626,11 +632,13 @@ def test_permute_maps_y_batched_zy_matched_matches_unbatched(rng):
                         columns=[f"p{i}" for i in range(n_parcels)])
 
     nsp_b = _make_nsp(x_df, y_df, z_df, method="pearson", regress_z=True, zy_matched=True)
-    pb = nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=88,
-                       maps_batch_size=6, pooled_p=False, verbose=False)
+    nsp_b.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=88,
+                  maps_batch_size=6, pooled_p=False, verbose=False)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_df, y_df, z_df, method="pearson", regress_z=True, zy_matched=True)
-    pu = nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=88,
-                       maps_batch_size=False, pooled_p=False, verbose=False)
+    nsp_u.permute("maps", maps_which="Y", maps_method="random", n_perm=30, seed=88,
+                  maps_batch_size=False, pooled_p=False, verbose=False)
+    pu = nsp_u.get_p_values(verbose=False)
     np.testing.assert_allclose(pb.values, pu.values)
 
 
@@ -653,11 +661,13 @@ def test_permute_maps_xsea_x_batched_matches_unbatched(rng):
                         columns=parcel_labels)
 
     nsp_b = _make_nsp(x_xsea, y_df, method="pearson", xsea=True)
-    pb = nsp_b.permute(what="maps", maps_which="X", maps_method="random", n_perm=60, seed=321,
-                       maps_batch_size=7, pooled_p=False, verbose=False)
+    nsp_b.permute(what="maps", maps_which="X", maps_method="random", n_perm=60, seed=321,
+                  maps_batch_size=7, pooled_p=False, verbose=False)
+    pb = nsp_b.get_p_values(verbose=False)
     nsp_u = _make_nsp(x_xsea, y_df, method="pearson", xsea=True)
-    pu = nsp_u.permute(what="maps", maps_which="X", maps_method="random", n_perm=60, seed=321,
-                       maps_batch_size=False, pooled_p=False, verbose=False)
+    nsp_u.permute(what="maps", maps_which="X", maps_method="random", n_perm=60, seed=321,
+                  maps_batch_size=False, pooled_p=False, verbose=False)
+    pu = nsp_u.get_p_values(verbose=False)
     assert list(pb.columns) == list(pu.columns)
     np.testing.assert_allclose(pb.values, pu.values)
 
@@ -685,11 +695,12 @@ def test_permute_maps_xsea_mapsy_fastpath_parallelizes_correctly(rng):
     results = {}
     for n_proc in [1, 2]:
         nsp = NiSpace(x=x_xsea, y=y_df, z=None, parcellation=None, standardize=False,
-                      n_proc=n_proc, verbose=False, return_self=False)
+                      n_proc=n_proc, verbose=False)
         nsp.fit()
         nsp.colocalize("pearson", xsea=True, verbose=False)
-        p = nsp.permute(what="maps", maps_which="Y", maps_method="random", n_perm=25,
-                        seed=42, pooled_p=False, n_proc=n_proc, verbose=False)
+        nsp.permute(what="maps", maps_which="Y", maps_method="random", n_perm=25,
+                    seed=42, pooled_p=False, n_proc=n_proc, verbose=False)
+        p = nsp.get_p_values(verbose=False)
         results[n_proc] = p.values
 
     np.testing.assert_allclose(results[1], results[2])
@@ -754,8 +765,9 @@ def test_permute_maps_double_batching_falls_back_with_warning(rng, caplog):
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)],
                         columns=[f"p{i}" for i in range(n_parcels)])
     nsp = _make_nsp(x_df, y_df, method="pearson")
-    p = nsp.permute("maps", maps_which=["X", "Y"], maps_method="random", n_perm=15, seed=2,
-                    maps_batch_size=5, verbose=False)
+    nsp.permute("maps", maps_which=["X", "Y"], maps_method="random", n_perm=15, seed=2,
+                maps_batch_size=5, verbose=False)
+    p = nsp.get_p_values(verbose=False)
     assert p.shape == (1, n_x)
     assert nsp._nulls.get("maps_null") is not None
     assert nsp._nulls.get("maps_null_fastpath_info") is None

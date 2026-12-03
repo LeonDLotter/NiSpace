@@ -62,9 +62,6 @@ API Reference
    group_xsea
    nimare_colocalization
    nimare_xsea
-   simple_colocalization
-   group_comparison
-   simple_xsea
 
 
 .. _api_diagnostics:

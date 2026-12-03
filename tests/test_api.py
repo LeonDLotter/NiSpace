@@ -136,7 +136,7 @@ def nsp_xsea_weighted(rng):
     y = X[0] + rng.normal(scale=0.2, size=n_parcels)
     y_df = pd.DataFrame(y[None, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -155,7 +155,7 @@ def nsp_xsea_unweighted(rng):
     y = X[0] + rng.normal(scale=0.2, size=n_parcels)
     y_df = pd.DataFrame(y[None, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -358,7 +358,7 @@ def _make_multi_y_nsp(rng, n_parcels=25, n_x=1, n_y=8):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)], columns=labels)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -372,13 +372,13 @@ def test_permute_pooled_p_never_averages_raw_rho():
     nsp_raw = _make_multi_y_nsp(np.random.default_rng(42))
     nsp_raw.colocalize(method="pearson", r_to_z=False, verbose=False)
     nsp_raw.permute(what="maps", maps_method="random", n_perm=300, seed=7,
-                    pooled_p="mean", verbose=False)
+            pooled_p="mean", verbose=False)
     p_raw = nsp_raw.get_p_values(verbose=False)
 
     nsp_z = _make_multi_y_nsp(np.random.default_rng(42))
     nsp_z.colocalize(method="pearson", verbose=False)  # r_to_z=True default
     nsp_z.permute(what="maps", maps_method="random", n_perm=300, seed=7,
-                  pooled_p="mean", verbose=False)
+            pooled_p="mean", verbose=False)
     p_z = nsp_z.get_p_values(verbose=False)
 
     # same underlying data/seed, only colocalize()'s r_to_z differs -- pooled p must
@@ -402,7 +402,7 @@ def _make_matched_pairs_nsp(rng, n_pairs=8, n_parcels=20):
     x_df = pd.DataFrame(X, index=pair_labels, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=pair_labels, columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -428,8 +428,9 @@ def test_permute_without_colocalize_runs_it_automatically(synthetic_nispace):
     """permute() should auto-run colocalize() with a warning if it wasn't
     called yet, rather than raising."""
     nsp = synthetic_nispace
-    p = nsp.permute(what="maps", method="pearson", maps_method="random",
-                     n_perm=200, seed=1, verbose=False)
+    nsp.permute(what="maps", method="pearson", maps_method="random",
+                 n_perm=200, seed=1, verbose=False)
+    p = nsp.get_p_values(verbose=False)
     assert p is not None
     assert nsp._check_colocalize("pearson", raise_error=False)
 
@@ -468,7 +469,7 @@ def grouped_nispace(rng):
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_subj)], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", Y_transform="cohen(a,b)", groups=groups, verbose=False)
     return nsp, groups
@@ -477,7 +478,8 @@ def grouped_nispace(rng):
 def test_permute_groups_returns_p_values_distinct_from_observed_coloc(grouped_nispace):
     nsp, _ = grouped_nispace
     coloc = nsp.get_colocalizations(verbose=False)
-    p = nsp.permute(what="groups", n_perm=200, seed=1, verbose=False)
+    nsp.permute(what="groups", n_perm=200, seed=1, verbose=False)
+    p = nsp.get_p_values(verbose=False)
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()
     assert not np.allclose(coloc.to_numpy(), p.to_numpy())
 
@@ -501,8 +503,10 @@ def test_get_p_values_after_groups_then_maps_without_pooled_p(grouped_nispace):
     # permute("groups") forces pooled_p="mean"; an earlier/later unpooled maps result must
     # still be retrievable without passing pooled_p
     nsp, _ = grouped_nispace
-    p_maps = nsp.permute(what="maps", maps_method="random", n_perm=50, seed=1, verbose=False)
-    p_groups = nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    nsp.permute(what="maps", maps_method="random", n_perm=50, seed=1, verbose=False)
+    p_maps = nsp.get_p_values(verbose=False)
+    nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    p_groups = nsp.get_p_values(verbose=False)
     assert nsp._last_settings["pooled_p"] == "mean"
     pd.testing.assert_frame_equal(nsp.get_p_values(permute_what="maps", verbose=False), p_maps)
     pd.testing.assert_frame_equal(nsp.get_p_values(permute_what="xmaps", verbose=False), p_maps)
@@ -540,7 +544,7 @@ def test_permute_groups_rejects_binary_y(rng):
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_subj)], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False, binary_y=True)
+                  n_proc=1, verbose=False, binary_y=True)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     with pytest.raises(ValueError):
@@ -559,7 +563,7 @@ def _golden_groups_nispace(paired):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=cols)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_subj)], columns=cols)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", Y_transform="pairedcohen(b,a)" if paired else "cohen(b,a)",
                    groups=groups, subjects=subjects, verbose=False)
@@ -574,7 +578,8 @@ def test_permute_groups_unchanged_without_covariates(paired, p_expected, cube_su
     # golden values from the label-shuffle implementation before group nulls moved to
     # core/group_nulls.py (2026-11-02): without covariates, results must not change
     nsp = _golden_groups_nispace(paired)
-    p = nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    p = nsp.get_p_values(verbose=False)
     np.testing.assert_allclose(p.to_numpy().ravel(), p_expected, rtol=1e-6)
     cube = nsp._nulls["groups_null"].data
     assert float(cube.astype(np.float64).sum()) == pytest.approx(cube_sum, rel=1e-6)
@@ -605,7 +610,8 @@ def test_permute_groups_paired_without_subjects(rng):
     nsp, groups = _grouped_nispace_data(rng)
     nsp.colocalize(method="pearson", Y_transform="pairedcohen(b,a)", groups=groups,
                    verbose=False)
-    p = nsp.permute(what="groups", n_perm=20, verbose=False)
+    nsp.permute(what="groups", n_perm=20, verbose=False)
+    p = nsp.get_p_values(verbose=False)
     assert np.isfinite(p.to_numpy()).all()
     assert nsp._nulls["groups_null_info"]["paired"] is True
 
@@ -624,7 +630,7 @@ def _grouped_nispace_data(rng):
     x_df = pd.DataFrame(rng.normal(size=(n_x, n_parcels)), columns=cols)
     y_df = pd.DataFrame(rng.normal(size=(n_subj, n_parcels)), columns=cols)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, np.array(["a"] * 8 + ["b"] * 8)
 
@@ -710,7 +716,7 @@ def test_correct_p_familywise_pooled_p_uses_pooled_observed(mc_method):
         nsp = _make_multi_y_nsp(np.random.default_rng(42), n_x=4, n_y=6)
         nsp.colocalize(method="pearson", r_to_z=r_to_z, verbose=False)
         nsp.permute(what="maps", maps_method="random", n_perm=300, seed=7,
-                    pooled_p="mean", verbose=False)
+            pooled_p="mean", verbose=False)
         p_raw = nsp.get_p_values(verbose=False)
         nsp.correct_p(mc_method=mc_method, verbose=False)
         p_corr[r_to_z] = nsp.get_p_values(mc_method=mc_method, verbose=False)
@@ -733,7 +739,7 @@ def nsp_xsea_unequal_sets(rng):
     x_df = pd.DataFrame(X, index=idx, columns=parcel_labels)
     y_df = pd.DataFrame(rng.normal(size=(1, n_parcels)), index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", xsea=True, xsea_aggregation_method="mean", verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=300, seed=3, verbose=False)
@@ -791,8 +797,7 @@ def _meff_nsp(rng, method, with_z):
     nsp = NiSpace(x=pd.DataFrame(X, index=[f"x{i}" for i in range(8)], columns=labels),
                   y=pd.DataFrame(Y[np.newaxis], index=["y0"], columns=labels),
                   z=pd.DataFrame(z[np.newaxis], index=["z0"], columns=labels) if with_z else None,
-                  parcellation=None, standardize=False, n_proc=1, verbose=False,
-                  return_self=False)
+                  parcellation=None, standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method=method, verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=100, seed=2, verbose=False)
@@ -836,8 +841,7 @@ def test_correct_p_meff_xsea_ranks_before_set_mean(rng):
     Y = X[:3].mean(0) + rng.normal(size=n_parcels)
     nsp = NiSpace(x=pd.DataFrame(X, index=idx, columns=labels),
                   y=pd.DataFrame(Y[np.newaxis], index=["y0"], columns=labels),
-                  parcellation=None, standardize=False, n_proc=1, verbose=False,
-                  return_self=False)
+                  parcellation=None, standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="spearman", xsea=True, xsea_aggregation_method="mean", verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=100, seed=1, verbose=False)
@@ -867,8 +871,7 @@ def test_correct_p_meff_joint_xy_uses_y_as_colocalized(rng, method, zy_matched):
                   y=pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)], columns=labels),
                   z=pd.DataFrame(Z, index=[f"z{i}" for i in range(n_y)], columns=labels)
                   if zy_matched else None,
-                  parcellation=None, standardize=False, n_proc=1, verbose=False,
-                  return_self=False)
+                  parcellation=None, standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method=method, zy_matched=zy_matched, verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=100, seed=1, pooled_p=False,
@@ -896,7 +899,7 @@ def test_permute_reports_p_floor(rng, caplog, n_perm, warn):
     nsp = NiSpace(x=pd.DataFrame(X, index=["x0", "x1", "x2"], columns=labels),
                   y=pd.DataFrame(X[:1] + 0.1 * rng.normal(size=(1, 30)), index=["y0"],
                                  columns=labels), parcellation=None,
-                  standardize=False, n_proc=1, verbose=False, return_self=False)
+                  standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     with caplog.at_level("INFO"):
@@ -913,7 +916,7 @@ def test_permute_p_floor_one_tailed(rng, caplog):
     nsp = NiSpace(x=pd.DataFrame(X, index=["x0", "x1", "x2"], columns=labels),
                   y=pd.DataFrame(X[:1] + 0.1 * rng.normal(size=(1, 30)), index=["y0"],
                                  columns=labels), parcellation=None,
-                  standardize=False, n_proc=1, verbose=False, return_self=False)
+                  standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     with caplog.at_level("INFO"):
@@ -1075,10 +1078,9 @@ def test_pickle_omits_coloc_closures_and_reload_rebuilds_them(synthetic_nispace,
                                   nsp.get_p_values(verbose=False))
 
 
-def test_from_pickle_replaces_stale_pickled_closures(synthetic_nispace, tmp_path, monkeypatch):
-    """Old pickles still carry closures: they are always rebuilt from the stored kwargs,
-    never reused; a method without stored kwargs is dropped with a warning."""
-    import nispace.api as api_mod
+def test_from_pickle_replaces_pickled_closures(synthetic_nispace, tmp_path):
+    """Closures found in a pickle are never reused: they are rebuilt from the stored kwargs
+    (dill stores them as bytecode, which breaks across Python versions)."""
     from nispace.io import to_pickle as raw_to_pickle
     nsp = synthetic_nispace
     nsp.colocalize(method="pearson", verbose=False)
@@ -1087,28 +1089,36 @@ def test_from_pickle_replaces_stale_pickled_closures(synthetic_nispace, tmp_path
         raise NameError("name 'zeros' is not defined")
 
     nsp._colocs_fun["pearson"] = _broken
-    nsp._colocs_fun["spearman"] = _broken   # no stored kwargs for this one
-    del nsp._coloc_seed_by_method           # pre-seed-storage pickle
-    f = tmp_path / "old.pkl"
+    f = tmp_path / "closures.pkl"
     raw_to_pickle(nsp, str(f), use_dill=True)
-
-    warnings = []
-    monkeypatch.setattr(api_mod.lgr, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
     nsp_reloaded = NiSpace.from_pickle(str(f), verbose=False)
 
     assert nsp_reloaded._colocs_fun["pearson"] is not _broken
-    assert "spearman" not in nsp_reloaded._colocs_fun
-    assert any("spearman" in w and "colocalize()" in w for w in warnings)
     nsp_reloaded.permute(what="maps", maps_method="random", n_perm=20, seed=1, verbose=False)
     assert nsp_reloaded.get_p_values(verbose=False).notna().all().all()
 
 
+def test_from_pickle_rejects_pre_release_pickles(synthetic_nispace, tmp_path):
+    """Pickles from development versions before 0.1.0 (no stored colocalization seeds,
+    older result keys) are not migrated: clear error."""
+    from nispace.io import to_pickle as raw_to_pickle
+    nsp = synthetic_nispace
+    nsp.colocalize(method="pearson", verbose=False)
+    del nsp._coloc_seed_by_method
+    f = tmp_path / "old.pkl"
+    raw_to_pickle(nsp, str(f), use_dill=True)
+    with pytest.raises(ValueError, match="before 0.1.0"):
+        NiSpace.from_pickle(str(f), verbose=False)
+
+
 def test_permute_groups_memmap_path_gives_same_p_values(grouped_nispace, tmp_path):
     nsp, _ = grouped_nispace
-    p_ram = nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    nsp.permute(what="groups", n_perm=50, seed=1, verbose=False)
+    p_ram = nsp.get_p_values(verbose=False)
     nsp._nulls.pop("groups_null")
-    p_disk = nsp.permute(what="groups", n_perm=50, seed=1, verbose=False,
-                         memmap_path=tmp_path / "groups.npy")
+    nsp.permute(what="groups", n_perm=50, seed=1, verbose=False,
+                memmap_path=tmp_path / "groups.npy")
+    p_disk = nsp.get_p_values(verbose=False)
     pd.testing.assert_frame_equal(p_ram, p_disk)
     assert nsp._nulls["groups_null"].is_memmap
     assert (tmp_path / "groups.npy").exists()
@@ -1126,3 +1136,11 @@ def test_permute_groups_and_maps_memmap_path_separate_files(grouped_nispace, tmp
     nsp.permute(what=["groups", "maps"], maps_method="random", n_perm=20, seed=1,
                 verbose=False, memmap_path=tmp_path / "nulls.npy")
     assert (tmp_path / "nulls.npy").exists() and (tmp_path / "nulls_groups.npy").exists()
+
+
+@pytest.mark.parametrize("kwarg", ["return_self", "parcellation_l2rmap", "standardise"])
+def test_init_rejects_unknown_kwargs(kwarg):
+    # removed parameters (return_self, parcellation_l2rmap; 0.1.0) and typos must not be
+    # silently swallowed by **kwargs
+    with pytest.raises(TypeError, match=kwarg):
+        NiSpace(x=pd.DataFrame(np.zeros((1, 3))), **{kwarg: False})

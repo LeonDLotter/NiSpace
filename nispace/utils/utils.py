@@ -210,14 +210,6 @@ def _strip_null_field(df_str):
     return re.sub(r"_null-[a-z0-9+]+", "", df_str)
 
 
-def _add_null_field(df_str, null):
-    """Insert "_null-<label>" after the perm field of a key that has none (legacy keys)."""
-    if null is None or "_null-" in df_str or "_perm-" not in df_str:
-        return df_str
-    return re.sub(r"(_perm-[^_]+)", lambda m: f"{m.group(1)}_null-{_null_label(null)}",
-                  df_str, count=1)
-
-
 def _parse_df_string(df_str):
     """Reverse of _get_df_string: parse a key string back into its component fields.
 

@@ -42,7 +42,7 @@ def _nsp_cleaned(Y, g, cov_df, subjects=None, protect_subjects=False, **nsp_kwar
     cols = [f"p{i}" for i in range(Y.shape[1])]
     y_df = pd.DataFrame(Y, index=[f"s{i}" for i in range(len(Y))], columns=cols)
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=False, n_proc=1,
-                  verbose=False, return_self=False, **nsp_kwargs)
+                  verbose=False, **nsp_kwargs)
     nsp.fit()
     protect = pd.DataFrame({"groups": labels})
     if protect_subjects:

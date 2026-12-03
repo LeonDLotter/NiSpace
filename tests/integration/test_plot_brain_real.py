@@ -25,7 +25,7 @@ def test_plot_brain_surface_smoke():
     y = x_df.iloc[[0]].copy()
     y.index = ["y0"]
     nsp = NiSpace(x=x_df.iloc[1:4], y=y, parcellation="Yan100", verbose=False,
-                  n_proc=1, return_self=False)
+                  n_proc=1)
     nsp.fit()
 
     fig, axes = nsp.plot_brain(data="Y", show=False, verbose=False)

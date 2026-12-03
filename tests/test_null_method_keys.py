@@ -8,7 +8,7 @@ import pytest
 
 from nispace import NiSpace
 from nispace.utils.utils import (_get_df_string, _parse_df_string, _null_label,
-                                 _strip_null_field, _add_null_field)
+                                 _strip_null_field)
 
 
 N_PARC = 30
@@ -58,8 +58,6 @@ def test_key_null_field_roundtrip():
     no_null = _get_df_string("p", method="spearman", stat="rho", perm="xmaps",
                              pooled_p="mean", mc="fdrbh")
     assert _strip_null_field(key) == no_null
-    assert _add_null_field(no_null, ("cornblath", "moran")) == key
-    assert _add_null_field(key, "moran") == key  # already has one
 
 
 def test_groups_keys_have_no_null_field():
@@ -129,22 +127,3 @@ def test_nulls_and_normalized_per_null_method(nsp, dist_mat):
     _, nulls_m = nsp.get_colocalizations(get_nulls=True, nulls_permute_what="xmaps",
                                          maps_method="moran")
     assert not np.allclose(nulls_r["x0"].values, nulls_m["x0"].values)
-
-
-def test_legacy_pickle_keys_migrated(nsp, dist_mat, tmp_path):
-    _permute(nsp, "moran", dist_mat)
-    p_moran = nsp.get_p_values()
-    # simulate a pickle written before the null field existed
-    for store in (nsp._p_colocs, nsp._nulls["_colocs"]):
-        for k in list(store):
-            store[_strip_null_field(k)] = store.pop(k)
-    for k in [k for k in nsp._nulls if k.startswith("p_tails_")]:
-        nsp._nulls[_strip_null_field(k)] = nsp._nulls.pop(k)
-    del nsp._last_settings["maps_method"]
-    path = tmp_path / "nsp.pkl"
-    nsp.to_pickle(path)
-    nsp2 = NiSpace.from_pickle(path, verbose=False)
-    assert all("_null-moran" in k for k in nsp2._p_colocs)
-    assert any(k.startswith("p_tails_") and "_null-moran" in k for k in nsp2._nulls)
-    pd.testing.assert_frame_equal(nsp2.get_p_values(), p_moran)
-    pd.testing.assert_frame_equal(nsp2.get_p_values(maps_method="moran"), p_moran)

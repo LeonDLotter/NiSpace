@@ -36,7 +36,7 @@ def cwr_nsp(rng):
     x_df = pd.DataFrame(X, index=subj_labels, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=subj_labels, columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, X, Y
 
@@ -273,7 +273,7 @@ def cwr_nsp_missing_parcel(rng):
     x_df = pd.DataFrame(X, columns=[f"p{i}" for i in range(n_parcels)])
     y_df = pd.DataFrame(Y, columns=[f"p{i}" for i in range(n_parcels)])
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.correlate_within_region(method="pearson", n_perm=1000, seed=1)
     return nsp
@@ -474,7 +474,7 @@ def test_nsp_standardize_warns_when_using_stored_data(caplog):
     x_df = pd.DataFrame(X, index=subj_labels, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=subj_labels, columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize="xy",
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     with caplog.at_level("WARNING"):
         nsp.correlate_within_region(method="pearson", n_perm=0)
@@ -490,7 +490,7 @@ def test_nsp_standardize_no_warning_when_x_and_y_overridden(caplog):
     x_df = pd.DataFrame(X, index=subj_labels, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=subj_labels, columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize="xy",
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     with caplog.at_level("WARNING"):
         # raw override bypasses the object's standardize pipeline entirely
@@ -498,27 +498,18 @@ def test_nsp_standardize_no_warning_when_x_and_y_overridden(caplog):
     assert not any("Z-standardized" in r.message for r in caplog.records)
 
 
-# ── NiSpace method: store / return_self ─────────────────────────────────────
+# ── NiSpace method: store ───────────────────────────────────────────────────
 
-def test_nsp_return_self_false_returns_dataframe():
-    rng = np.random.default_rng(11)
-    X, Y = make_cwr_data(rng)
-    parcel_labels = [f"p{i}" for i in range(X.shape[1])]
-    subj_labels = [f"s{i}" for i in range(X.shape[0])]
-    x_df = pd.DataFrame(X, index=subj_labels, columns=parcel_labels)
-    y_df = pd.DataFrame(Y, index=subj_labels, columns=parcel_labels)
-    nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
-    nsp.fit()
-    out = nsp.correlate_within_region(method="pearson", n_perm=0)
+def test_nsp_store_false_returns_dataframe(cwr_nsp):
+    nsp, X, Y = cwr_nsp
+    out = nsp.correlate_within_region(method="pearson", n_perm=0, store=False)
     assert isinstance(out, pd.DataFrame)
 
 
-def test_nsp_return_self_true_returns_nispace(cwr_nsp):
+def test_nsp_store_returns_nispace(cwr_nsp):
     nsp, X, Y = cwr_nsp
-    nsp._return_self = True
     out = nsp.correlate_within_region(method="pearson", n_perm=0)
-    assert isinstance(out, NiSpace)
+    assert out is nsp
 
 
 # ── exact permutation p: augmented (c + 1) / (n + 1) convention ──
@@ -573,8 +564,7 @@ def test_nsp_step_maxT_monotone_with_nan_nulls(rng):
     X, Y = make_cwr_data(rng, n_subj=12, n_parcels=6, signal_parcel=2, signal_r=0.8)
     cols = [f"p{i}" for i in range(6)]
     nsp = NiSpace(x=pd.DataFrame(X, columns=cols), y=pd.DataFrame(Y, columns=cols),
-                  parcellation=None, standardize=False, n_proc=1, verbose=False,
-                  return_self=False)
+                  parcellation=None, standardize=False, n_proc=1, verbose=False)
     nsp.fit()
     nsp.correlate_within_region(method="pearson", n_perm=200, seed=4)
     from nispace.api import _cwr_null_p

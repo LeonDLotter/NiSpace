@@ -1,5 +1,5 @@
 """Tests for nispace.core.transform_y -- the group-encoding helpers and the
-formula-DSL (Y_transform="cohen(a,b)" etc.) used by group_comparison().
+formula-DSL (Y_transform="cohen(a,b)" etc.) used by group_colocalization().
 
 All pure/offline: no parcellation, no network.
 """
@@ -323,7 +323,7 @@ def _toy_nispace_groups(rng, labels):
     y_df = pd.DataFrame(Y, index=[f"s{i}" for i in range(2 * n)],
                         columns=[f"p{i}" for i in range(10)])
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, np.array([labels[0]] * n + [labels[1]] * n)
 
@@ -331,13 +331,12 @@ def _toy_nispace_groups(rng, labels):
 def test_transform_y_group_labels_set_direction(rng):
     # second group ("patient") is shifted up; "control" sorts first -> a
     nsp, groups = _toy_nispace_groups(rng, ["control", "patient"])
-    ab = nsp.transform_y("hedges(a,b)", groups=groups)
-    pc = nsp.transform_y("hedges(Patient, Control)", groups=groups)
+    ab = nsp.transform_y("hedges(a,b)", groups=groups, store=False)
+    assert nsp.transform_y("hedges(Patient, Control)", groups=groups) is nsp
     assert (ab.to_numpy() < 0).mean() > 0.5
-    np.testing.assert_allclose(pc.to_numpy(), -ab.to_numpy(), rtol=1e-6)
     # stored under the name as written, retrievable in any case/spacing
-    np.testing.assert_allclose(nsp.get_y(Y_transform="hedges(patient,control)").to_numpy(),
-                               pc.to_numpy())
+    pc = nsp.get_y(Y_transform="hedges(patient,control)")
+    np.testing.assert_allclose(pc.to_numpy(), -ab.to_numpy(), rtol=1e-6)
 
 
 def test_resolve_group_labels_return_used():
@@ -392,17 +391,18 @@ def test_transform_y_labels_do_not_warn(rng, caplog):
 ])
 def test_transform_y_whitespace_ignored(rng, formula):
     nsp, groups = _toy_nispace_groups(rng, ["control", "Patient Group"])
-    ref = nsp.transform_y("hedges(patientgroup,control)", groups=groups).to_numpy()
-    np.testing.assert_array_equal(nsp.transform_y(formula, groups=groups).to_numpy(), ref)
+    ref = nsp.transform_y("hedges(patientgroup,control)", groups=groups, store=False).to_numpy()
+    np.testing.assert_array_equal(nsp.transform_y(formula, groups=groups, store=False).to_numpy(), ref)
 
 
 def test_transform_y_minus_and_dash_equal_comma(rng):
     nsp, groups = _toy_nispace_groups(rng, ["control", "patient"])
-    comma = nsp.transform_y("hedges(patient,control)", groups=groups).to_numpy()
+    comma = nsp.transform_y("hedges(patient,control)", groups=groups, store=False).to_numpy()
     for formula in ["hedges(patient-control)", "hedges(Patient \u2013 Control)"]:
-        np.testing.assert_array_equal(nsp.transform_y(formula, groups=groups).to_numpy(), comma)
-    # stored under the hyphen form, whichever dash was typed
-    np.testing.assert_array_equal(nsp.get_y(Y_transform="hedges(patient-control)").to_numpy(), comma)
+        np.testing.assert_array_equal(nsp.transform_y(formula, groups=groups, store=False).to_numpy(), comma)
+        # stored under the hyphen form, whichever dash was typed
+        nsp.transform_y(formula, groups=groups)
+        np.testing.assert_array_equal(nsp.get_y(Y_transform="hedges(patient-control)").to_numpy(), comma)
 
 
 def test_transform_y_reference_group_size_follows_formula(rng, caplog):
@@ -412,7 +412,7 @@ def test_transform_y_reference_group_size_follows_formula(rng, caplog):
     Y = pd.DataFrame(rng.normal(size=(38, 10)), columns=[f"p{i}" for i in range(10)])
     groups = np.array(["a"] * 8 + ["b"] * 30)
     nsp = NiSpace(x=Y.iloc[:2], y=Y, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     with caplog.at_level(logging.INFO, logger="nispace"):
         nsp.transform_y("rzscore(b,a)", groups=groups, verbose=True)
@@ -439,7 +439,7 @@ def test_transform_y_ratio_scale_warnings(rng, caplog, condition, formula):
     y_df = pd.DataFrame(Y, columns=[f"p{i}" for i in range(10)])
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None,
                   standardize="y" if condition == "standardize" else False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     if condition == "between":
         nsp.clean_y("between", covariates_between=pd.DataFrame({"age": rng.normal(size=2 * n)}))
@@ -458,7 +458,7 @@ def test_transform_y_ratio_no_warning_on_positive_raw_data(rng, caplog):
     n = 8
     y_df = pd.DataFrame(rng.normal(size=(2 * n, 10)) + 10, columns=[f"p{i}" for i in range(10)])
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     with caplog.at_level(logging.WARNING, logger="nispace"):
         nsp.transform_y("prc(post,pre)", groups=np.array(["pre"] * n + ["post"] * n),

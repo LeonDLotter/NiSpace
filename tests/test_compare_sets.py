@@ -168,7 +168,7 @@ def test_nispace_input_matches_dataframe(data):
                      columns=X.columns)
     X_gene = X.copy()
     X_gene.index = X_gene.index.set_names(["set", "gene"])  # NiSpace keeps any level name
-    nsp = NiSpace(x=X_gene, y=y, parcellation=None, n_proc=1, verbose=False, return_self=False)
+    nsp = NiSpace(x=X_gene, y=y, parcellation=None, n_proc=1, verbose=False)
     nsp.fit()
     res_nsp = diagnostics.compare_sets(nsp, bg, n_perm=50, seed=0, verbose=False)
     res_df = diagnostics.compare_sets(X, bg, n_perm=50, seed=0, standardize=True, verbose=False)

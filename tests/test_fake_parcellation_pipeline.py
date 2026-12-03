@@ -225,10 +225,13 @@ def test_colocalization_workflow_from_raw_images(fake_parc_data, grid, fake_maps
 
     xs = fake_maps(3, seed=0)
     ys = fake_maps(2, seed=1)
-    colocs, p, p_corr, nsp = workflows.colocalization(
+    nsp = workflows.colocalization(
         y=ys, x=xs, parcellation=parc(), colocalization_method="spearman", n_perm=100,
         plot=False, verbose=False, seed=0,
     )
+    colocs = nsp.get_colocalizations("spearman")
+    p = nsp.get_p_values("spearman", "maps")
+    p_corr = nsp.get_p_values("spearman", "maps", mc_method="fdr_bh")
     assert colocs.shape == p.shape == p_corr.shape == (2, 3)
     assert ((p > 0) & (p <= 1)).all().all()
     assert (p_corr.values >= p.values - 1e-12).all()

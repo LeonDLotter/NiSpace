@@ -27,7 +27,7 @@ def real_nsp():
     y = fetch_reference("rsn", maps=["Frontoparietal", "Salience", "DorsalAttention"],
                         print_references=False, verbose=False)
     nsp = NiSpace(x=x, y=y, z="gm", parcellation="Yan100", verbose=False,
-                  n_proc=1, return_self=True, seed=42)
+                  n_proc=1, seed=42)
     nsp.fit()
     return nsp
 

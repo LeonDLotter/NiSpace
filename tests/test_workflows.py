@@ -1,5 +1,4 @@
-"""Tests for the 8 user-facing workflow functions in workflows.py, plus the
-3 deprecated name-only aliases kept for backward compatibility.
+"""Tests for the 8 user-facing workflow functions in workflows.py.
 
 All tests reuse a synthetic, network-free, already-fitted NiSpace object
 via ``nispace_object=`` (see ``_workflow_base``: a fitted object bypasses X
@@ -21,7 +20,6 @@ from nispace import NiSpace
 from nispace.workflows import (
     colocalization, group_colocalization, paired_colocalization, correlate_within_region,
     xsea, group_xsea, nimare_colocalization, nimare_xsea,
-    simple_colocalization, group_comparison, simple_xsea,
 )
 
 
@@ -38,7 +36,7 @@ def prefit_nispace(toy_regression):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -54,7 +52,7 @@ def prefit_nispace_matched_pairs(rng):
     x_df = pd.DataFrame(X, index=pair_labels, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=pair_labels, columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -76,7 +74,7 @@ def prefit_nispace_xsea(rng):
     y = 0.7 * X[0] + rng.normal(scale=0.3, size=n_parcels)
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -98,7 +96,7 @@ def prefit_nispace_xsea_weighted(rng):
     y = 0.7 * X[0] + rng.normal(scale=0.3, size=n_parcels)
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -116,7 +114,7 @@ def prefit_nispace_groups(rng):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_subj)], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, groups
 
@@ -136,7 +134,7 @@ def prefit_nispace_groups_paired(rng):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(2 * n_per_group)], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     design = np.column_stack([groups, subjects])
     return nsp, design
@@ -150,7 +148,6 @@ def test_colocalization_end_to_end(prefit_nispace):
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert isinstance(out, NiSpace)
     p = out.get_p_values()
@@ -163,22 +160,34 @@ def test_colocalization_multiple_methods_returns_dict(prefit_nispace):
         colocalization_method=["pearson", "spearman"],
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     coloc_pearson = out.get_colocalizations(method="pearson")
     coloc_spearman = out.get_colocalizations(method="spearman")
     assert not np.allclose(coloc_pearson.to_numpy(), coloc_spearman.to_numpy())
 
 
-def test_colocalization_deprecated_tuple_return_default(prefit_nispace):
-    colocs, p_values, pc_values, nsp = colocalization(
+def test_colocalization_returns_nispace_object(prefit_nispace):
+    nsp = colocalization(
         y=None, nispace_object=prefit_nispace,
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
     )
     assert isinstance(nsp, NiSpace)
-    pd.testing.assert_frame_equal(colocs, nsp.get_colocalizations())
+    assert nsp.get_colocalizations().notna().all().all()
+
+
+@pytest.mark.parametrize("workflow", [colocalization, group_colocalization, xsea, group_xsea,
+                                      nimare_colocalization, nimare_xsea])
+@pytest.mark.parametrize("kwarg", ["return_nispace_only", "p_from_average_y"])
+def test_workflows_reject_removed_kwargs(workflow, kwarg):
+    # removed in 0.1.0: workflows always return the NiSpace object; pooled_p replaces
+    # p_from_average_y
+    if kwarg == "p_from_average_y" and workflow in (group_xsea, nimare_colocalization, nimare_xsea):
+        pytest.skip("never had p_from_average_y")
+    args = (None, None) if workflow in (group_colocalization, group_xsea) else (None,)
+    with pytest.raises(TypeError, match=kwarg):
+        workflow(*args, **{kwarg: True})
 
 
 def test_workflow_base_prefit_nispace_object_no_unbound_error(prefit_nispace):
@@ -193,7 +202,6 @@ def test_workflow_base_prefit_nispace_object_no_unbound_error(prefit_nispace):
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=50, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert isinstance(out, NiSpace)
 
@@ -203,7 +211,6 @@ def test_colocalization_n_perm_zero_skips_permutation(prefit_nispace):
         y=None, nispace_object=prefit_nispace,
         colocalization_method="pearson",
         n_perm=0, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert isinstance(out, NiSpace)
     coloc = out.get_colocalizations(method="pearson", verbose=False)
@@ -217,12 +224,12 @@ def test_colocalization_n_perm_zero_matches_n_perm_positive_coloc_values(prefit_
     same seed/method, only permutation differs."""
     out_skip = colocalization(
         y=None, nispace_object=prefit_nispace, colocalization_method="pearson",
-        n_perm=0, seed=1, plot=False, verbose=False, return_nispace_only=True,
+        n_perm=0, seed=1, plot=False, verbose=False,
     )
     out_full = colocalization(
         y=None, nispace_object=prefit_nispace, colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
-        n_perm=200, seed=1, plot=False, verbose=False, return_nispace_only=True,
+        n_perm=200, seed=1, plot=False, verbose=False,
     )
     pd.testing.assert_frame_equal(
         out_skip.get_colocalizations(method="pearson", verbose=False),
@@ -235,26 +242,16 @@ def test_colocalization_n_perm_zero_plot_true_does_not_crash(prefit_nispace):
     own graceful-degradation branch."""
     out = colocalization(
         y=None, nispace_object=prefit_nispace, colocalization_method="pearson",
-        n_perm=0, plot=True, verbose=False, return_nispace_only=True,
+        n_perm=0, plot=True, verbose=False,
     )
     assert isinstance(out, NiSpace)
-
-
-def test_colocalization_n_perm_zero_deprecated_tuple_return_p_values_none(prefit_nispace):
-    colocs, p_values, pc_values, nsp = colocalization(
-        y=None, nispace_object=prefit_nispace, colocalization_method="pearson",
-        n_perm=0, plot=False, verbose=False,
-    )
-    assert p_values is None
-    assert pc_values is None
-    assert colocs is not None
 
 
 @pytest.mark.parametrize("n_perm", [0, None])
 def test_colocalization_n_perm_zero_or_none_are_equivalent(prefit_nispace, n_perm):
     out = colocalization(
         y=None, nispace_object=prefit_nispace, colocalization_method="pearson",
-        n_perm=n_perm, plot=False, verbose=False, return_nispace_only=True,
+        n_perm=n_perm, plot=False, verbose=False,
     )
     with pytest.raises(ValueError, match="perm"):
         out.get_p_values(verbose=False)
@@ -267,7 +264,6 @@ def test_group_colocalization_unpaired_end_to_end(prefit_nispace_groups):
     out = group_colocalization(
         y=list(range(len(groups))), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     p = out.get_p_values()
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()
@@ -280,7 +276,6 @@ def test_group_colocalization_paired_end_to_end(prefit_nispace_groups_paired):
         y=list(range(design.shape[0])), design=design, nispace_object=nsp,
         colocalization_method="pearson", paired=True,
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     p = out.get_p_values()
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()
@@ -302,12 +297,12 @@ def test_group_colocalization_group_labels_set_direction(rng):
     out = {}
     for formula in ["hedges(a,b)", "hedges(Patient,Control)", "hedges(patient \u2013 control)"]:
         nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                      n_proc=1, verbose=False, return_self=False)
+                      n_proc=1, verbose=False)
         nsp.fit()
         out[formula] = group_colocalization(
             y=list(range(2 * n_per_group)), design=design, nispace_object=nsp,
             comparison_method=formula, colocalization_method="pearson",
-            n_perm=200, seed=1, plot=False, verbose=False, return_nispace_only=True,
+            n_perm=200, seed=1, plot=False, verbose=False,
         )
     c_ab = out["hedges(a,b)"].get_colocalizations().to_numpy()
     c_pc = out["hedges(Patient,Control)"].get_colocalizations().to_numpy()
@@ -326,7 +321,6 @@ def test_group_colocalization_design_length_mismatch_raises(prefit_nispace_group
             y=list(range(len(groups) - 1)),  # deliberately wrong length
             design=groups, nispace_object=nsp,
             colocalization_method="pearson", plot=False, verbose=False,
-            return_nispace_only=True,
         )
 
 
@@ -335,7 +329,6 @@ def test_group_colocalization_n_perm_zero_skips_permutation(prefit_nispace_group
     out = group_colocalization(
         y=list(range(len(groups))), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=0, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     coloc = out.get_colocalizations(verbose=False)
     assert list(coloc.index) == ["hedges"]
@@ -348,20 +341,20 @@ def test_group_colocalization_n_perm_zero_plot_true_does_not_crash(prefit_nispac
     out = group_colocalization(
         y=list(range(len(groups))), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=0, plot=True, verbose=False,
-        return_nispace_only=True,
     )
     assert isinstance(out, NiSpace)
 
 
-def test_group_colocalization_n_perm_zero_deprecated_tuple_return_p_values_none(prefit_nispace_groups):
+def test_group_colocalization_n_perm_zero_no_p_values(prefit_nispace_groups):
     nsp, groups = prefit_nispace_groups
-    colocs, p_values, pc_values, out = group_colocalization(
+    out = group_colocalization(
         y=list(range(len(groups))), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=0, plot=False, verbose=False,
     )
-    assert p_values is None
-    assert pc_values is None
-    assert colocs is not None
+    assert isinstance(out, NiSpace)
+    assert out.get_colocalizations() is not None
+    with pytest.raises(ValueError, match="perm"):
+        out.get_p_values(verbose=False)
 
 
 # ── paired_colocalization() (SPICE) ──────────────────────────────────────
@@ -445,7 +438,7 @@ def test_correlate_within_region_1d_y_covariate_matches_object_level(rng):
     rho_wf = out_wf.get_within_region_correlations(mc_method=None)["stat"]
 
     nsp_direct = NiSpace(x=x_df, y=x_df, parcellation=None, standardize=False,
-                         n_proc=1, verbose=False, return_self=False)
+                         n_proc=1, verbose=False)
     nsp_direct.fit()
     nsp_direct.correlate_within_region(Y=yvec_s, method="pearson", n_perm=0)
     rho_direct = nsp_direct.get_within_region_correlations(mc_method=None)["stat"]
@@ -508,7 +501,6 @@ def test_xsea_end_to_end(prefit_nispace_xsea):
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     coloc = out.get_colocalizations()
     assert set(coloc.columns) == {"setA", "setB"}
@@ -524,7 +516,6 @@ def test_xsea_default_none_autoselects_weightedmean(prefit_nispace_xsea_weighted
             colocalize_kwargs={"verbose": True},
             permute_kwargs={"maps_method": "random"},
             n_perm=50, seed=1, plot=False, verbose=True,
-            return_nispace_only=True,
         )
     assert out._xsea_aggregation_method == "weightedmean"
     assert any("auto-selecting" in r.message for r in caplog.records)
@@ -536,7 +527,6 @@ def test_xsea_explicit_xsea_aggregation_method_overrides_auto_default(prefit_nis
         colocalization_method="pearson", xsea_aggregation_method="mean",
         permute_kwargs={"maps_method": "random"},
         n_perm=50, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert out._xsea_aggregation_method == "mean"
 
@@ -560,13 +550,12 @@ def test_group_xsea_end_to_end(rng):
     x_df = pd.DataFrame(X, index=idx, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(2 * n_per_group)], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
 
     out = group_xsea(
         y=list(range(2 * n_per_group)), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     coloc = out.get_colocalizations()
     assert set(coloc.columns) == {"setA", "setB"}
@@ -589,13 +578,12 @@ def test_group_xsea_default_none_autoselects_weightedmean(rng):
     x_df = pd.DataFrame(X, index=idx, columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(2 * n_per_group)], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
 
     out = group_xsea(
         y=list(range(2 * n_per_group)), design=groups, nispace_object=nsp,
         colocalization_method="pearson", n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert out._xsea_aggregation_method == "weightedmean"
 
@@ -608,7 +596,6 @@ def test_nimare_colocalization_without_nimare_nulls_permutes_x(prefit_nispace):
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert out._nulls["maps_null"].null_which == "X"
 
@@ -621,7 +608,6 @@ def test_nimare_colocalization_with_nimare_nulls_permutes_y(prefit_nispace, rng)
         colocalization_method="pearson",
         nimare_nulls=nimare_nulls,
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     assert out._nulls["maps_null"].null_which == "Y"
 
@@ -679,7 +665,6 @@ def test_nimare_colocalization_background_value_y_false_default_applies_on_fit(r
         permute_kwargs={"maps_method": "random"},
         n_perm=20, seed=1, plot=False, verbose=False,
         nispace_object=None,
-        return_nispace_only=True,
     )
     Y = out.get_y()
     assert Y.shape[1] == n_parcels
@@ -694,44 +679,9 @@ def test_nimare_xsea_end_to_end(prefit_nispace_xsea):
         colocalization_method="pearson",
         permute_kwargs={"maps_method": "random"},
         n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
     )
     coloc = out.get_colocalizations()
     assert set(coloc.columns) == {"setA", "setB"}
-
-
-# ── deprecated aliases: delegate correctly + warn ────────────────────────
-
-def test_simple_colocalization_warns_and_delegates(prefit_nispace, caplog):
-    out = simple_colocalization(
-        y=None, nispace_object=prefit_nispace,
-        colocalization_method="pearson",
-        permute_kwargs={"maps_method": "random"},
-        n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
-    )
-    assert isinstance(out, NiSpace)
-
-
-def test_group_comparison_warns_and_delegates(prefit_nispace_groups):
-    nsp, groups = prefit_nispace_groups
-    out = group_comparison(
-        y=list(range(len(groups))), design=groups, nispace_object=nsp,
-        colocalization_method="pearson", n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
-    )
-    assert isinstance(out, NiSpace)
-
-
-def test_simple_xsea_warns_and_delegates(prefit_nispace_xsea):
-    out = simple_xsea(
-        y=None, nispace_object=prefit_nispace_xsea,
-        colocalization_method="pearson",
-        permute_kwargs={"maps_method": "random"},
-        n_perm=200, seed=1, plot=False, verbose=False,
-        return_nispace_only=True,
-    )
-    assert isinstance(out, NiSpace)
 
 
 # ── X collection set-size default: XSEA workflows only ───────────────────
@@ -831,12 +781,12 @@ def test_group_colocalization_memmap_path(rng, tmp_path):
     p = {}
     for mm in [None, tmp_path / "groups.npy"]:
         nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                      n_proc=1, verbose=False, return_self=False)
+                      n_proc=1, verbose=False)
         nsp.fit()
         nsp = group_colocalization(
             y=list(range(2 * n_per_group)), design=design, nispace_object=nsp,
             comparison_method="hedges(patient,control)", colocalization_method="pearson",
-            n_perm=100, seed=1, plot=False, verbose=False, return_nispace_only=True,
+            n_perm=100, seed=1, plot=False, verbose=False,
             memmap_path=mm,
         )
         p[mm is None] = nsp.get_p_values()
@@ -850,7 +800,7 @@ def _covariate_design_data(rng, paired=False):
     x_df = pd.DataFrame(rng.normal(size=(n_x, n_parcels)), columns=cols)
     y_df = pd.DataFrame(rng.normal(size=(2 * n_per_group, n_parcels)), columns=cols)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     design = pd.DataFrame({"groups": ["pre"] * n_per_group + ["post"] * n_per_group})
     if paired:
@@ -867,7 +817,6 @@ def test_group_colocalization_covariates_freedman_lane_shared_with_compare(rng, 
             y=list(range(16)), design=design, nispace_object=nsp,
             comparison_method="hedges(post,pre)", colocalization_method="pearson",
             n_perm=100, seed=1, plot=False, plot_design_between=False, verbose=True,
-            return_nispace_only=True,
         )
     assert "Freedman-Lane group permutation" in caplog.text
     cached = nsp._nulls["groups_null"]
@@ -881,7 +830,6 @@ def test_group_colocalization_paired_integer_subjects_are_categorical(rng):
         y=list(range(16)), design=design, nispace_object=nsp, paired=True,
         comparison_method="pairedcohen(post,pre)", colocalization_method="pearson",
         n_perm=20, seed=1, plot=False, plot_design_between=False, verbose=False,
-        return_nispace_only=True,
     )
     # protected: 1 group indicator + 7 subject indicators (not one numeric subject column)
     assert nsp._clean_y_between_steps[0]["protect"].shape[1] == 8

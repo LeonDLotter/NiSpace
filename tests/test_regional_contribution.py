@@ -233,7 +233,7 @@ def test_full_workflow_partialspearman_with_z_matches_standard_formula(rng):
     z_df = pd.DataFrame(z[np.newaxis, :], index=["z0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="partialspearman", verbose=False)
     contrib = diagnostics.regional_contribution(nsp, method="partialspearman", verbose=False)
@@ -271,7 +271,7 @@ def synthetic_nispace_xsea(rng):
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 

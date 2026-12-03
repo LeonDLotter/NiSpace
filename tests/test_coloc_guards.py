@@ -110,7 +110,7 @@ def _make_nsp(n_x, n_y=1, n_parcels=20, seed=0):
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)],
                         columns=[f"p{i}" for i in range(n_parcels)])
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 

@@ -215,7 +215,6 @@ def synthetic_nispace(toy_regression, request):
         x=x_df, y=y_df, z=None,
         parcellation=None, standardize=False,
         n_proc=1, verbose=False,
-        return_self=False,
     )
     nsp.fit()
     return nsp

@@ -28,7 +28,7 @@ def nsp_reduce(rng):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(y[None, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, X
 
@@ -47,7 +47,7 @@ def nsp_reduce_weighted(rng):
     y = X[0] + rng.normal(scale=0.2, size=n_parcels)
     y_df = pd.DataFrame(y[None, :], index=["y0"], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, X
 
@@ -56,19 +56,19 @@ def nsp_reduce_weighted(rng):
 
 def test_reduce_x_mean_matches_manual_mean(nsp_reduce):
     nsp, X = nsp_reduce
-    out = nsp.reduce_x("mean", verbose=False)
+    out = nsp.reduce_x("mean", store=False, verbose=False)
     np.testing.assert_allclose(out.to_numpy().ravel(), X.mean(axis=0), atol=1e-5)
 
 
 def test_reduce_x_median_matches_manual_median(nsp_reduce):
     nsp, X = nsp_reduce
-    out = nsp.reduce_x("median", verbose=False)
+    out = nsp.reduce_x("median", store=False, verbose=False)
     np.testing.assert_allclose(out.to_numpy().ravel(), np.median(X, axis=0), atol=1e-5)
 
 
 def test_reduce_x_mean_by_set_groups_correctly(nsp_reduce_weighted):
     nsp, X = nsp_reduce_weighted
-    out = nsp.reduce_x("mean", mean_by_set=True, verbose=False)
+    out = nsp.reduce_x("mean", mean_by_set=True, store=False, verbose=False)
     assert set(out.index) == {"setA", "setB"}
     np.testing.assert_allclose(out.loc["setA"].to_numpy(), X[0:2].mean(axis=0), atol=1e-5)
     np.testing.assert_allclose(out.loc["setB"].to_numpy(), X[2:4].mean(axis=0), atol=1e-5)
@@ -76,7 +76,7 @@ def test_reduce_x_mean_by_set_groups_correctly(nsp_reduce_weighted):
 
 def test_reduce_x_weighted_mean_matches_manual_weighted_average(nsp_reduce_weighted):
     nsp, X = nsp_reduce_weighted
-    out = nsp.reduce_x("mean", mean_by_set=True, weighted_mean=True, verbose=False)
+    out = nsp.reduce_x("mean", mean_by_set=True, weighted_mean=True, store=False, verbose=False)
     expected_setA = (X[0] * 1.0 + X[1] * 3.0) / 4.0
     np.testing.assert_allclose(out.loc["setA"].to_numpy(), expected_setA, atol=1e-5)
 
@@ -85,7 +85,7 @@ def test_reduce_x_weighted_mean_matches_manual_weighted_average(nsp_reduce_weigh
 
 def test_reduce_x_pca_ev_matches_sklearn(nsp_reduce):
     nsp, X = nsp_reduce
-    _, ev, _ = nsp.reduce_x("pca", n_components=3, verbose=False)
+    _, ev, _ = nsp.reduce_x("pca", n_components=3, store=False, verbose=False)
 
     data = X.T  # api.py transposes to (n_parcels, n_maps) before PCA
     pca = PCA(n_components=3)
@@ -96,7 +96,7 @@ def test_reduce_x_pca_ev_matches_sklearn(nsp_reduce):
 
 def test_reduce_x_pca_components_correlate_with_sklearn(nsp_reduce):
     nsp, X = nsp_reduce
-    x_pca, _, _ = nsp.reduce_x("pca", n_components=3, verbose=False)
+    x_pca, _, _ = nsp.reduce_x("pca", n_components=3, store=False, verbose=False)
 
     data = X.T
     pcs = PCA(n_components=3).fit_transform(data)
@@ -108,7 +108,7 @@ def test_reduce_x_pca_components_correlate_with_sklearn(nsp_reduce):
 
 def test_reduce_x_pca_min_ev_selects_sufficient_components(nsp_reduce):
     nsp, X = nsp_reduce
-    x_pca, ev, _ = nsp.reduce_x("pca", min_ev=0.9, verbose=False)
+    x_pca, ev, _ = nsp.reduce_x("pca", min_ev=0.9, store=False, verbose=False)
     assert ev.sum() >= 0.9
     # one fewer component must NOT reach the threshold (min_ev picks the smallest sufficient n)
     if x_pca.shape[0] > 1:
@@ -117,7 +117,7 @@ def test_reduce_x_pca_min_ev_selects_sufficient_components(nsp_reduce):
 
 def test_reduce_x_pca_loadings_shape(nsp_reduce):
     nsp, X = nsp_reduce
-    _, _, loadings = nsp.reduce_x("pca", n_components=2, verbose=False)
+    _, _, loadings = nsp.reduce_x("pca", n_components=2, store=False, verbose=False)
     assert loadings.shape == (X.shape[0], 2)
 
 
@@ -125,7 +125,7 @@ def test_reduce_x_pca_loadings_shape(nsp_reduce):
 
 def test_reduce_x_ica_runs_with_no_explained_variance(nsp_reduce):
     nsp, X = nsp_reduce
-    x_ica, ev, loadings = nsp.reduce_x("ica", n_components=2, seed=0, verbose=False)
+    x_ica, ev, loadings = nsp.reduce_x("ica", n_components=2, seed=0, store=False, verbose=False)
     assert x_ica.shape == (2, X.shape[1])
     assert ev.isna().all()
     assert np.isfinite(loadings.to_numpy()).all()
@@ -152,7 +152,7 @@ def test_reduce_x_single_map_raises(rng):
     y_df = pd.DataFrame(rng.normal(size=(1, n_parcels)), index=["y0"],
                         columns=[f"p{i}" for i in range(n_parcels)])
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     with pytest.raises(ValueError):
         nsp.reduce_x("mean", verbose=False)
@@ -229,7 +229,7 @@ def test_fa_unrotated_minres_equals_statsmodels_pa():
 
 def test_reduce_x_fa_runs_and_returns_expected_shapes(nsp_reduce):
     nsp, X = nsp_reduce
-    x_fa, ev, loadings = nsp.reduce_x("fa", n_components=2, verbose=False)
+    x_fa, ev, loadings = nsp.reduce_x("fa", n_components=2, store=False, verbose=False)
     assert x_fa.shape == (2, X.shape[1])
     assert ev.shape == (2,)
     assert loadings.shape == (X.shape[0], 2)

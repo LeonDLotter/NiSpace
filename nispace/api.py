@@ -56,7 +56,7 @@ from .utils.utils import (set_log, _quiet, _verbose_scope, fill_nan, _get_df_str
                           hemi_from_labels,
                           mean_by_set_df, get_column_names, lower, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
-                          _null_label, _strip_null_field, _add_null_field)
+                          _null_label, _strip_null_field)
 
 
 def _maps_null_label(null_method, null_maps=None):
@@ -219,33 +219,6 @@ def _match_maps(index, queries):
     return sorted(set(keep))
 
 
-# ==================================================================================================
-# DEPRECATION MESSAGE STRINGS
-# ==================================================================================================
-
-_DEPR_RETURN_SELF = (
-    "In the first non-dev release, all NiSpace object methods will return the "
-    "object itself by default. Set NiSpace(return_self=True) to disable this warning."
-)
-_DEPR_P_FROM_AVERAGE_Y_COLOC = (
-    "'p_from_average_y_coloc' is deprecated and will be removed in the first "
-    "non-dev release. Use 'pooled_p' instead."
-)
-_DEPR_SORT_COLOCS = (
-    "'sort_colocs' is deprecated and will be removed in the first non-dev release. "
-    "Use sort_by='coloc' instead."
-)
-_DEPR_L2RMAP = (
-    "'parcellation_l2rmap' is deprecated and will be removed in the first non-dev release. "
-    "Left-to-right parcel mapping is no longer supported. The parameter is silently ignored."
-)
-_DEPR_PICKLED_COLOC_FUN = (
-    "This pickle predates stored colocalization settings for method(s) {methods}; their "
-    "colocalization functions were dropped. Re-run colocalize() before permute() with them. "
-    "Pickles of this age will no longer be supported from the first non-dev release."
-)
-
-
 def _x_set_map_keys(X):
     """Index frame of a set-indexed X and the per-row map key (index without the
     ``"set"``/``"weight"`` levels); ``(None, None)`` if there is no map level."""
@@ -404,7 +377,6 @@ class NiSpace:
                  parcellation_space: Optional[Literal["MNI152NLin6Asym", "MNI152NLin2009cAsym", "fsaverage", "fsLR"]] = None,
                  parcellation_hemi: Union[Literal["R", "L"], Sequence[Literal["L", "R"]]] = ["L", "R"], 
                  parcellation_symmetric: bool = False,
-                 parcellation_l2rmap: pd.DataFrame = None,
                  parcellation_idc_lh: Sequence[int] = None,
                  parcellation_idc_rh: Sequence[int] = None,
                  parcellation_idc_sc: Sequence[int] = None,
@@ -427,7 +399,6 @@ class NiSpace:
                  seed: int = None,
                  verbose: bool = True,
                  dtype: Union[type, str] = np.float32,
-                 return_self: bool = True,
                  binary_y: bool = False,
                  **kwargs):
         """
@@ -554,12 +525,12 @@ class NiSpace:
         self._data_space = data_space
         if "parc" in kwargs and parcellation is None:
             parcellation = kwargs.pop("parc")
+        if kwargs:
+            lgr.critical_raise(f"NiSpace() got unexpected keyword argument(s): {sorted(kwargs)}",
+                               TypeError)
         # Convert tuple/list combined parcellation to "+" string before type dispatch
         if isinstance(parcellation, (tuple, list)) and all(isinstance(p, str) for p in parcellation):
             parcellation = "+".join(parcellation)
-        if parcellation_l2rmap is not None:
-            lgr.warning(_DEPR_L2RMAP)
-            # TODO (first non-dev release): remove parcellation_l2rmap param entirely
         # custom image/path parcellations are built immediately; integrated strings
         # and already-constructed Parcellation objects are handled in fit()
         if parcellation is None:
@@ -649,8 +620,6 @@ class NiSpace:
             "cwc_transform": None,
         }
         
-        # deprecation adjustment
-        self._return_self = return_self
 
         # binary Y mode
         self._binary_y = binary_y
@@ -722,10 +691,6 @@ class NiSpace:
         verbose = set_log(lgr, self._verbose)
         lgr.info("*** NiSpace.fit() - Data extraction and preparation. ***")
         
-        # TODO (first non-dev release): remove return_self parameter and all _return_self branches
-        #   throughout api.py; methods should unconditionally return self
-        if not self._return_self:
-            lgr.warning(_DEPR_RETURN_SELF)
     
         ## handle parcellation
         if self._parc is not None:
@@ -1079,8 +1044,9 @@ class NiSpace:
 
         Returns
         -------
-        pandas.DataFrame or tuple
-            For ``"mean"``/``"median"``: the reduced X DataFrame. For
+        NiSpace, pandas.DataFrame, or tuple
+            ``self`` if ``store=True`` (default). Otherwise, for
+            ``"mean"``/``"median"``: the reduced X DataFrame. For
             ``"pca"``/``"ica"``/``"fa"``: a tuple ``(X_reduced, ev, loadings)``,
             where ``ev`` is the per-component explained variance (``None`` for
             ``"ica"``) and ``loadings`` is a DataFrame of each original
@@ -1178,9 +1144,8 @@ class NiSpace:
             self._set_last(X_reduction=reduction)
 
             ## return
-            if self._return_self:
-                return self
-            
+            return self
+
         if reduction in ["pca", "ica", "fa"]:
             return _X_reduced, ev, loadings
         else:
@@ -1262,8 +1227,9 @@ class NiSpace:
 
         Returns
         -------
-        pandas.DataFrame
-            The cleaned Y data (same shape, columns, and index as the input Y).
+        NiSpace or pandas.DataFrame
+            ``self`` if ``replace=True`` (default), else the cleaned Y data (same shape,
+            columns, and index as the input Y).
         """
         from .core.clean_y import _clean_y_within, _clean_y_between
         verbose = set_log(lgr, self._verbose if verbose is None else verbose)
@@ -1338,7 +1304,6 @@ class NiSpace:
         Y = pd.DataFrame(Y_arr, columns=Y.columns, index=Y.index, dtype=self._dtype)
         if replace:
             self._Y = Y
-        if self._return_self:
             return self
         return Y
     
@@ -1439,8 +1404,9 @@ class NiSpace:
 
         Returns
         -------
-        pandas.DataFrame
-            The transformed data: one row per aggregate statistic for
+        NiSpace or pandas.DataFrame
+            ``self`` if ``store=True`` (default), else the transformed data: one row per
+            aggregate statistic for
             aggregate formulas (e.g. ``hedges``, ``cohen``), or one row per
             subject/map for row-preserving formulas (e.g. ``zscore``,
             ``centile``).
@@ -1625,8 +1591,7 @@ class NiSpace:
             self._set_last(Y_transform=transform)
 
             ## return
-            if self._return_self:
-                return self
+            return self
         return _Y_trans 
 
     
@@ -1670,9 +1635,10 @@ class NiSpace:
 
         Returns
         -------
-        pandas.DataFrame
-            The transformed Z data -- see :meth:`transform_y`'s Returns for the
-            row-shape convention (aggregate vs. row-preserving formulas).
+        NiSpace or pandas.DataFrame
+            ``self`` if ``replace=True`` (default), else the transformed Z data -- see
+            :meth:`transform_y`'s Returns for the row-shape convention (aggregate vs.
+            row-preserving formulas).
         """
         verbose = set_log(lgr, self._verbose if verbose is None else verbose)
 
@@ -1699,9 +1665,6 @@ class NiSpace:
         # replace z data & return
         if replace:
             self._Z = _Z_trans
-        
-        ## return
-        if self._return_self:
             return self
         return _Z_trans
     
@@ -1882,7 +1845,8 @@ class NiSpace:
 
         Returns
         -------
-        pandas.DataFrame or dict of pandas.DataFrame
+        NiSpace, pandas.DataFrame, or dict of pandas.DataFrame
+            ``self`` if ``store=True`` (default), else the colocalizations:
             X labels (or set names, if ``xsea``) as columns, Y labels as rows.
             A dict of ``{stat: DataFrame}`` is returned when the method produces
             more than one statistic (e.g. ``"mlr"``) or when ``force_dict=True``.
@@ -2233,8 +2197,8 @@ class NiSpace:
             )
             
             ## return
-            if self._return_self:
-                return self
+            return self
+
         # return dict of dfs
         if force_dict or len(_colocs) > 1:
             return _colocs
@@ -2336,7 +2300,7 @@ class NiSpace:
         Returns
         -------
         NiSpace or pandas.DataFrame
-            ``self`` if ``self._return_self`` (default), else the observed
+            ``self`` if ``store=True`` (default), else the observed
             per-parcel correlation as a one-row DataFrame.
         """
         with _verbose_scope(self._verbose if verbose is None else verbose) as verbose:
@@ -2432,10 +2396,7 @@ class NiSpace:
                     self._nulls.get("corr_within", {}).pop(_key, None)
                 self._set_last(cwr_method=method, X_reduction=X_reduction, Y_transform=Y_transform)
 
-                if self._return_self:
-                    return self
-                return _rho_df
-
+                return self
             return _rho_df
 
     # ----------------------------------------------------------------------------------------------
@@ -2805,7 +2766,7 @@ class NiSpace:
         Returns
         -------
         NiSpace or pandas.DataFrame
-            ``self`` if ``self._return_self`` (default), else the observed statistic per
+            ``self`` if ``store=True`` (default), else the observed statistic per
             parcel as a one-row DataFrame.
 
         See Also
@@ -2914,8 +2875,7 @@ class NiSpace:
                     "stat_name": stat_name,
                 }
                 self._set_last(cwc_transform=Y_transform)
-                if self._return_self:
-                    return self
+                return self
             return stat_df
 
     def get_within_region_comparisons(self, Y_transform=None, mc_method="step_minP",
@@ -3023,7 +2983,7 @@ class NiSpace:
                 memmap_path=None,
                 dist_mat=None,
                 sets_X_background=None,
-                p_tails=None, pooled_p="auto", p_from_average_y_coloc=None,
+                p_tails=None, pooled_p="auto",
                 n_proc=None, seed=None, store=True, verbose=None, force_dict=False,
                 **kwargs):
         """
@@ -3191,8 +3151,6 @@ class NiSpace:
             unpooled ``"rho"`` itself is unaffected and stays raw). This is
             not a free choice -- averaging raw correlation coefficients is
             never statistically valid, so there is no way to opt out of it.
-        p_from_average_y_coloc : str or bool, optional
-            Deprecated. Use ``pooled_p`` instead.
         n_proc : int, optional
             Number of parallel processes. Defaults to the value set at init.
         seed : int, optional
@@ -3258,8 +3216,9 @@ class NiSpace:
 
         Returns
         -------
-        p_values : DataFrame or dict of DataFrames
-            P-values indexed by Y labels × X labels.  A dict is returned when
+        NiSpace, DataFrame, dict of DataFrames, or tuple
+            ``self`` if ``store=True`` (default). Otherwise the p-values, indexed by
+            Y labels × X labels, together with the null distribution. A dict is returned when
             the colocalization method produces multiple statistics or when
             ``force_dict=True``.
 
@@ -3523,10 +3482,6 @@ class NiSpace:
         _Z_obs = self._Z
         _Z_obs_arr = np.array(_Z_obs, dtype=dtype)
 
-        # TODO (first non-dev release): remove p_from_average_y_coloc parameter
-        if p_from_average_y_coloc is not None:
-            lgr.warning(_DEPR_P_FROM_AVERAGE_Y_COLOC)
-            pooled_p = p_from_average_y_coloc
 
         ## get observed colocalizations as numpy arrays
         lgr.info(f"Loading observed colocalizations (method = '{method}').")
@@ -3677,11 +3632,7 @@ class NiSpace:
                     perm=_perm,
                     pooled_p=pooled_p,
                 )
-                if self._return_self:
-                    return self
-                if force_dict or len(_p_data) > 1:
-                    return _p_data
-                return _p_df
+                return self
             else:
                 if force_dict or len(_p_data) > 1:
                     return _p_data, _null_dist
@@ -4564,13 +4515,7 @@ class NiSpace:
             if null_label is not None:
                 self._set_last(maps_method=null_label)
             ## return
-            if self._return_self:
-                return self
-            # return dict of dfs
-            if force_dict or len(p_data) > 1:
-                return p_data
-            else:
-                return p_data[list(p_data.keys())[0]]
+            return self
         else:
             if force_dict or len(p_data) > 1:
                 return p_data, _colocs_null
@@ -4724,8 +4669,7 @@ class NiSpace:
             self._set_last(method=method, X_reduction=X_reduction, Y_transform=Y_transform,
                            xsea=False, rank=rank, zy_matched=zy_matched, regress_z=regress_z,
                            perm=perm, pooled_p=False, maps_method="pasta")
-            if self._return_self:
-                return self
+            return self
         return p_data if force_dict else p_df
 
 
@@ -4857,8 +4801,9 @@ class NiSpace:
 
         Returns
         -------
-        dict of pandas.DataFrame
-            Corrected p-values keyed by their internal storage key string.
+        NiSpace or dict of pandas.DataFrame
+            ``self`` if ``store=True`` (default), else the corrected p-values keyed by
+            their internal storage key string.
 
         """
         verbose = set_log(lgr, self._verbose if verbose is None else verbose)
@@ -5075,8 +5020,7 @@ class NiSpace:
             for p_str in p_corr:
                 self._p_colocs[p_str] = p_corr[p_str]
             self._set_last(mc_method=mc_method)
-            if self._return_self:
-                return self
+            return self
         return p_corr
 
     def _obs_stats_for_null(self, coloc, stat, xdimred, ytrans, xsea, pooled, template):
@@ -5219,8 +5163,6 @@ class NiSpace:
                     self._z_colocs[z_str] = z_df
                     lgr.info(f"Stored normalized colocalizations: {z_str}")
 
-        if self._return_self:
-            return self
         return self
 
 
@@ -5477,7 +5419,6 @@ class NiSpace:
              plot_nulls=True, annot_p=True, permute_what=None, maps_method=None,
              title="auto",
              sort_by=None,        # None | 'coloc'|'abs_coloc'|'z'|'abs_z'|'p' — also enables truncation when n_categories is exceeded
-             sort_colocs=False,
              n_categories=50,     # max categories shown; exceeded + sort_by set → truncate top N; exceeded + no sort_by → skip with warning; None = no limit
 
              colocalizations_dict=None, nulls_dict=None, p_dict=None, pc_dict=None,
@@ -5588,8 +5529,6 @@ class NiSpace:
             Sort X categories by the mean (or abs mean) observed value,
             z-score, or p-value across Y rows. Also enables truncation (see
             ``n_categories``) when set.
-        sort_colocs : bool, default False
-            Deprecated; use ``sort_by="coloc"`` instead.
         n_categories : int, optional, default 50
             Maximum number of X categories to display. If exceeded and
             ``sort_by`` is set, truncates to the top N; if exceeded and
@@ -5671,13 +5610,6 @@ class NiSpace:
                 permute_what, method, xsea, X_reduction, Y_transform,
                 self._resolve_pooled_p(None, method, permute_what, xsea, X_reduction,
                                        Y_transform, maps_method=maps_method))
-
-        # TODO (first non-dev release): remove sort_colocs parameter entirely
-        if sort_colocs:
-            lgr.warning(_DEPR_SORT_COLOCS)
-            if sort_by is None:
-                sort_by = "coloc"
-            sort_colocs = False
 
         # p mode never shows null distributions; z mode supports them
         if values == "p":
@@ -5988,7 +5920,6 @@ class NiSpace:
                     pc_df=pc_dict[stat] if pc_dict is not None else None,
                     values=values,
                     mc_method=mc_method or _annot_mc,
-                    sort=sort_colocs,
                     sort_order=_sort_order,
                     annot_p=annot_p,
                     z_method=_z_method,
@@ -6844,58 +6775,19 @@ class NiSpace:
             nispace_object._nulls.pop("maps_null_which", None)  # now NullMaps.null_which
             nispace_object._nulls.pop("maps_spin", None)        # now _parc_spin_mat
 
-            # backfill storage dicts added in later versions -- pickle restores __dict__
-            # directly and bypasses __init__, so an object pickled before one of these was
-            # introduced would otherwise be missing it entirely (AttributeError on first use)
-            for attr, default in [
-                ("_coloc_kwargs_by_method", {}),
-                ("_coloc_seed_by_method", {}),
-            ]:
-                if not hasattr(nispace_object, attr):
-                    setattr(nispace_object, attr, default)
-            nispace_object._last_settings.setdefault("maps_method", None)
+            # pickles from development versions before 0.1.0 lack the stored colocalization
+            # settings (and use older result keys): no migration, clear error instead
+            if not hasattr(nispace_object, "_coloc_seed_by_method"):
+                lgr.critical_raise(
+                    f"'{filepath}' was saved by a NiSpace development version before 0.1.0 and "
+                    "cannot be loaded by this version. Re-run the analysis, or load it with "
+                    "the version that saved it.", ValueError)
 
-            # migrate result keys of map permutations written before the null method became
-            # a key field ("..._perm-xmaps_null-moran_..."): insert the method of the stored
-            # null maps, else "unknown"
-            # TODO (first non-dev release): remove this migration
-            _mn = nispace_object._nulls.get("maps_null")
-            _legacy_null = _maps_null_label(getattr(_mn, "null_method", None)) or "unknown"
-
-            def _migrate(key):
-                perm = _parse_df_string(key).get("perm") or ""
-                return _add_null_field(key, _legacy_null) if "maps" in perm else key
-
-            _n_migrated = 0
-            for _store in (nispace_object._p_colocs, nispace_object._z_colocs,
-                           nispace_object._nulls["_colocs"]):
-                for _k in [k for k in _store if _migrate(k) != k]:
-                    _store[_migrate(_k)] = _store.pop(_k)
-                    _n_migrated += 1
-            for _k in [k for k in nispace_object._nulls
-                       if k.startswith("p_tails_") and _migrate(k) != k]:
-                nispace_object._nulls[_migrate(_k)] = nispace_object._nulls.pop(_k)
-            if _n_migrated:
-                lgr.info(f"Migrated {_n_migrated} stored map-permutation results to keys with "
-                         f"the null method ('{_legacy_null}').")
-                if nispace_object._last_settings.get("maps_method") is None:
-                    nispace_object._last_settings["maps_method"] = _legacy_null
-
-            # rebuild colocalization closures with the current code. Older pickles contain
-            # them as dill-serialized bytecode, which breaks when loaded under a different
-            # Python version (e.g. NameError on a 3.9 pickle in 3.11) -- never reuse those.
-            # The rebuild itself is permanent (to_pickle() no longer saves closures).
-            # TODO (first non-dev release): remove the legacy handling of pickles written
-            # before closures were dropped: the _pickled_methods/_lost check and
-            # _DEPR_PICKLED_COLOC_FUN warning below, and the "_coloc_seed_by_method"
-            # backfill above (keep the loop rebuilding _colocs_fun).
-            _pickled_methods = set(getattr(nispace_object, "_colocs_fun", None) or {})
+            # rebuild colocalization closures with the current code: to_pickle() does not save
+            # them (dill stores closures as bytecode, which breaks across Python versions)
             nispace_object._colocs_fun = {}
             for method in nispace_object._coloc_kwargs_by_method:
                 nispace_object._colocs_fun[method] = nispace_object._build_colocs_fun(method)
-            _lost = sorted(_pickled_methods - set(nispace_object._colocs_fun))
-            if _lost:
-                lgr.warning(_DEPR_PICKLED_COLOC_FUN.format(methods=_lost))
 
             # return
             return nispace_object

@@ -21,10 +21,11 @@ def test_permute_maps_real_geometry_moran_null():
     x_rest = x_df.iloc[1:6]
 
     nsp = NiSpace(x=x_rest, y=y, parcellation="Yan100", verbose=False,
-                  n_proc=1, return_self=False)
+                  n_proc=1)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
-    p = nsp.permute(what="maps", n_perm=100, seed=1, verbose=False)
+    nsp.permute(what="maps", n_perm=100, seed=1, verbose=False)
+    p = nsp.get_p_values(verbose=False)
 
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()
     # real default null method should have been auto-selected (Moran, per

@@ -10,20 +10,6 @@ from .utils.utils import set_log
 from .core.constants import _PARC_DEFAULT, _COLOC_METHODS
 from .datasets import fetch_reference, reference_lib, _check_parcellation
 
-_DEPR_POOLED_P = (
-    "'p_from_average_y' is deprecated and will be removed in the first "
-    "non-dev release. Use 'pooled_p' instead."
-)
-_DEPR_RETURN_TUPLE = (
-    "Returning a tuple (colocs, p_values, pc_values, nsp) from workflow functions is "
-    "deprecated and will be removed in the first non-dev release. "
-    "Set 'return_nispace_only=True' and use 'nsp.get_colocalizations()' and "
-    "'nsp.get_p_values()' to access results."
-)
-_DEPR_FUNC_NAME = (
-    "'{old}' is deprecated and will be removed in the first non-dev release. "
-    "Use '{new}()' instead."
-)
 
 
 
@@ -136,7 +122,6 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
             data_space=data_space,
             n_proc=n_proc,
             verbose=verbose,
-            return_self=True,
         ) | init_kwargs
         nsp = NiSpace(**init_kwargs)
     
@@ -165,7 +150,6 @@ def colocalization(y,
                    mc_method="fdr_bh",
                    normalize_colocalizations=True,
                    pooled_p=False,
-                   p_from_average_y=None,  # TODO (first non-dev release): remove
                    plot=True,
                    binary_y=False,
                    n_perm="auto",
@@ -181,8 +165,7 @@ def colocalization(y,
                    colocalize_kwargs=None,
                    permute_kwargs=None,
                    correct_p_kwargs=None,
-                   plot_kwargs=None,
-                   return_nispace_only=False):
+                   plot_kwargs=None):
     """Colocalization workflow.
 
     Parameters
@@ -237,8 +220,6 @@ def colocalization(y,
         computes one p-value per Y×X pair. ``"mean"`` or ``"median"`` averages
         colocalizations across Y maps first and returns one p-value per X map.
         ``"auto"`` uses ``False`` for a single Y map and ``"mean"`` otherwise.
-    p_from_average_y : str or bool, optional
-        Deprecated. Use ``pooled_p`` instead.
     plot : bool, default=True
         Whether to generate visualization plots.
     binary_y : bool, default=False
@@ -255,10 +236,7 @@ def colocalization(y,
         permutation testing entirely: only the raw colocalizations are computed
         (``nsp.get_colocalizations()``), and ``correct_p()``/``normalize_colocalizations()``
         are also skipped. Mirrors :meth:`NiSpace.correlate_within_region`'s own
-        ``n_perm=0``/``None`` convention ("rho only, no p-values"). With
-        ``return_nispace_only=False`` (deprecated default), ``p_values``/``pc_values``
-        are ``None`` (or ``None``-valued dicts, matching the requested method(s)/
-        ``mc_method``(s)) in this case; calling ``nsp.get_p_values()`` afterward
+        ``n_perm=0``/``None`` convention ("rho only, no p-values"). Calling ``nsp.get_p_values()`` afterward
         raises ``ValueError``/``KeyError`` rather than computing anything.
     seed : int or None, default=None
         Random seed for reproducibility.
@@ -289,25 +267,14 @@ def colocalization(y,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
-    return_nispace_only : bool, default=False
-        If True, return only the NiSpace object. Use ``nsp.get_colocalizations()`` and
-        ``nsp.get_p_values()`` to access results. Setting False is deprecated and will
-        be removed in the first non-dev release.
 
     Returns
     -------
     nsp : NiSpace
-        The NiSpace object containing all results (when ``return_nispace_only=True``).
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False`` (current default).
-        ``p_values``/``pc_values`` are ``None`` (or ``None``-valued, see ``n_perm``
-        above) when ``n_perm=0``.
+        The NiSpace object containing all results; access them with
+        ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
     verbose = set_log(lgr, verbose)
-    # TODO (first non-dev release): remove p_from_average_y parameter
-    if p_from_average_y is not None:
-        lgr.warning(_DEPR_POOLED_P)
-        pooled_p = p_from_average_y
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
@@ -418,33 +385,6 @@ def colocalization(y,
             ) | plot_kwargs
             nsp.plot(**plot_kwargs_curr)
 
-    ## RETURN
-    colocs = {method: nsp.get_colocalizations(method)
-              for method in colocalization_method}
-    if n_perm:
-        p_values = {method: nsp.get_p_values(method, permuted)
-                    for method in colocalization_method}
-        pc_values = {
-            mc_m: {method: nsp.get_p_values(method, permuted, mc_method=mc_m)
-                   for method in colocalization_method}
-            for mc_m in mc_methods
-        }
-    else:
-        p_values = {method: None for method in colocalization_method}
-        pc_values = {mc_m: {method: None for method in colocalization_method}
-                     for mc_m in mc_methods}
-    if len(colocalization_method) == 1:
-        k = colocalization_method[0]
-        colocs, p_values = colocs[k], p_values[k]
-        pc_values = {mc_m: pc_values[mc_m][k] for mc_m in mc_methods}
-    if len(mc_methods) == 1:
-        pc_values = pc_values[mc_methods[0]]
-
-    # TODO (first non-dev release): remove return_nispace_only parameter; always return nsp only;
-    #   remove colocs/p_values/pc_values construction block above and the if/else here
-    if not return_nispace_only:
-        lgr.warning(_DEPR_RETURN_TUPLE)
-        return colocs, p_values, pc_values, nsp
     return nsp
 
 
@@ -464,7 +404,6 @@ def group_colocalization(y, design,
                          mc_method="fdr_bh",
                          normalize_colocalizations=True,
                          pooled_p=False,
-                         p_from_average_y=None,  # TODO (first non-dev release): remove
                          paired=False,
                          plot_design_between=True,
                          plot=True,
@@ -482,8 +421,7 @@ def group_colocalization(y, design,
                          colocalize_kwargs=None,
                          permute_kwargs=None,
                          correct_p_kwargs=None,
-                         plot_kwargs=None,
-                         return_nispace_only=False):
+                         plot_kwargs=None):
     """Group-comparison colocalization workflow.
 
     Compares Y maps between two groups of individual subjects/observations
@@ -570,8 +508,6 @@ def group_colocalization(y, design,
         choice here**: for group-label permutation (``what="groups"``),
         :meth:`NiSpace.permute` always answers a group-level question and forces
         ``pooled_p="mean"`` regardless of what is passed (with a warning on conflict).
-    p_from_average_y : str or bool, optional
-        Deprecated. Use ``pooled_p`` instead.
     paired : bool, default=False
         Whether groups are paired/matched by subject (e.g. pre/post, or matched
         case-control pairs). Governs ``design`` parsing rules, the dynamic default of
@@ -588,8 +524,7 @@ def group_colocalization(y, design,
         permutation testing entirely: only the raw group-comparison colocalizations
         are computed, and ``correct_p()``/``normalize_colocalizations()`` are also
         skipped. Mirrors :meth:`NiSpace.correlate_within_region`'s own ``n_perm=0``/
-        ``None`` convention. See :func:`colocalization` for the corresponding
-        ``return_nispace_only=False`` behavior.
+        ``None`` convention.
     seed : int or None, default=None
         Random seed for reproducibility.
     n_proc : int, default=1
@@ -625,25 +560,14 @@ def group_colocalization(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
-    return_nispace_only : bool, default=False
-        If True, return only the NiSpace object. Use ``nsp.get_colocalizations()`` and
-        ``nsp.get_p_values()`` to access results. Setting False is deprecated and will
-        be removed in the first non-dev release.
 
     Returns
     -------
     nsp : NiSpace
-        The NiSpace object containing all results (when ``return_nispace_only=True``).
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False`` (current default).
-        ``p_values``/``pc_values`` are ``None`` (or ``None``-valued, see ``n_perm``
-        above) when ``n_perm=0``.
+        The NiSpace object containing all results; access them with
+        ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
     verbose = set_log(lgr, verbose)
-    # TODO (first non-dev release): remove p_from_average_y parameter
-    if p_from_average_y is not None:
-        lgr.warning(_DEPR_POOLED_P)
-        pooled_p = p_from_average_y
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
     init_kwargs = {} if init_kwargs is None else init_kwargs
@@ -830,34 +754,6 @@ def group_colocalization(y, design,
             ) | plot_kwargs
             nsp.plot(**plot_kwargs_curr)
 
-    ## RETURN
-    colocs = {method: nsp.get_colocalizations(method, Y_transform=comparison_method)
-              for method in colocalization_method}
-    if n_perm:
-        p_values = {method: nsp.get_p_values(method, permute_what, Y_transform=comparison_method)
-                    for method in colocalization_method}
-        pc_values = {
-            mc_m: {method: nsp.get_p_values(method, permute_what, Y_transform=comparison_method,
-                                            mc_method=mc_m)
-                   for method in colocalization_method}
-            for mc_m in mc_methods
-        }
-    else:
-        p_values = {method: None for method in colocalization_method}
-        pc_values = {mc_m: {method: None for method in colocalization_method}
-                     for mc_m in mc_methods}
-    if len(colocalization_method) == 1:
-        k = colocalization_method[0]
-        colocs, p_values = colocs[k], p_values[k]
-        pc_values = {mc_m: pc_values[mc_m][k] for mc_m in mc_methods}
-    if len(mc_methods) == 1:
-        pc_values = pc_values[mc_methods[0]]
-
-    # TODO (first non-dev release): remove return_nispace_only parameter; always return nsp only;
-    #   remove colocs/p_values/pc_values construction block above and the if/else here
-    if not return_nispace_only:
-        lgr.warning(_DEPR_RETURN_TUPLE)
-        return colocs, p_values, pc_values, nsp
     return nsp
 
 
@@ -1234,7 +1130,6 @@ def xsea(y,
          xsea_aggregation_method=None,
          permute_sets=False,
          pooled_p=False,
-         p_from_average_y=None,  # TODO (first non-dev release): remove
          plot=True,
          binary_y=False,
          n_perm="auto",
@@ -1250,8 +1145,7 @@ def xsea(y,
          colocalize_kwargs=None,
          permute_kwargs=None,
          correct_p_kwargs=None,
-         plot_kwargs=None,
-         return_nispace_only=False):
+         plot_kwargs=None):
     """Set enrichment analysis (XSEA) workflow for group-level map(s).
 
     Equivalent to :func:`colocalization` with X treated as sets (e.g. gene sets)
@@ -1351,8 +1245,6 @@ def xsea(y,
     pooled_p : str or bool, default=False
         How to aggregate across Y maps before computing p-values. Same semantics
         as in :func:`colocalization` (fully relevant here).
-    p_from_average_y : str or bool, optional
-        Deprecated. Use ``pooled_p`` instead.
     plot : bool, default=True
         Whether to generate visualization plots.
     binary_y : bool, default=False
@@ -1395,23 +1287,14 @@ def xsea(y,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
-    return_nispace_only : bool, default=False
-        If True, return only the NiSpace object. Use ``nsp.get_colocalizations()`` and
-        ``nsp.get_p_values()`` to access results. Setting False is deprecated and will
-        be removed in the first non-dev release.
 
     Returns
     -------
     nsp : NiSpace
-        The NiSpace object containing all results (when ``return_nispace_only=True``).
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False`` (current default).
+        The NiSpace object containing all results; access them with
+        ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
     verbose = set_log(lgr, verbose)
-    # TODO (first non-dev release): remove p_from_average_y parameter
-    if p_from_average_y is not None:
-        lgr.warning(_DEPR_POOLED_P)
-        pooled_p = p_from_average_y
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
@@ -1477,7 +1360,6 @@ def xsea(y,
         } | permute_kwargs,
         correct_p_kwargs=correct_p_kwargs,
         plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
     )
 
 
@@ -1515,8 +1397,7 @@ def group_xsea(y, design,
                colocalize_kwargs=None,
                permute_kwargs=None,
                correct_p_kwargs=None,
-               plot_kwargs=None,
-               return_nispace_only=False):
+               plot_kwargs=None):
     """Group-comparison set enrichment analysis (XSEA) workflow.
 
     Equivalent to :func:`group_colocalization` with X treated as sets (e.g. gene
@@ -1642,16 +1523,12 @@ def group_xsea(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
-    return_nispace_only : bool, default=False
-        If True, return only the NiSpace object. Setting False is deprecated and
-        will be removed in the first non-dev release.
 
     Returns
     -------
     nsp : NiSpace
-        The NiSpace object containing all results (when ``return_nispace_only=True``).
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False`` (current default).
+        The NiSpace object containing all results; access them with
+        ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
 
     Notes
     -----
@@ -1694,7 +1571,6 @@ def group_xsea(y, design,
         permute_kwargs=permute_kwargs,
         correct_p_kwargs=correct_p_kwargs,
         plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
     )
 
 
@@ -1730,8 +1606,7 @@ def nimare_colocalization(y,
                           colocalize_kwargs=None,
                           permute_kwargs=None,
                           correct_p_kwargs=None,
-                          plot_kwargs=None,
-                          return_nispace_only=False):
+                          plot_kwargs=None):
     """NiMARE colocalization workflow.
 
     Convenience wrapper around :func:`colocalization` for Y maps derived from
@@ -1780,9 +1655,7 @@ def nimare_colocalization(y,
     Returns
     -------
     nsp : NiSpace
-        (when ``return_nispace_only=True``)
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False``.
+        The NiSpace object containing all results.
 
     Notes
     -----
@@ -1833,7 +1706,6 @@ def nimare_colocalization(y,
         permute_kwargs=permute_kwargs,
         correct_p_kwargs=correct_p_kwargs,
         plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
     )
 
 
@@ -1872,8 +1744,7 @@ def nimare_xsea(y,
                 colocalize_kwargs=None,
                 permute_kwargs=None,
                 correct_p_kwargs=None,
-                plot_kwargs=None,
-                return_nispace_only=False):
+                plot_kwargs=None):
     """NiMARE X-set enrichment analysis (XSEA) workflow.
 
     Convenience wrapper around :func:`xsea` for Y maps derived from NiMARE
@@ -1905,9 +1776,7 @@ def nimare_xsea(y,
     Returns
     -------
     nsp : NiSpace
-        (when ``return_nispace_only=True``)
-    colocs, p_values, pc_values, nsp : tuple
-        Deprecated. Returned when ``return_nispace_only=False``.
+        The NiSpace object containing all results.
 
     Notes
     -----
@@ -1967,118 +1836,4 @@ def nimare_xsea(y,
         permute_kwargs=permute_kwargs,
         correct_p_kwargs=correct_p_kwargs,
         plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
-    )
-
-
-# ==============================================================================
-# DEPRECATION WRAPPERS — old function names kept for backward compatibility
-# TODO (first non-dev release): remove these wrappers
-# ==============================================================================
-
-def simple_colocalization(y, x="PET", z=None, x_collection=None, standardize="xz",
-                          space="MNI152NLin2009cAsym", data_space=None,
-                          parcellation_space=None, parcellation=_PARC_DEFAULT,
-                          parcellation_labels=None, parcellation_hemi=["L", "R"],
-                          y_covariates=None, colocalization_method="spearman",
-                          mc_method="fdr_bh", normalize_colocalizations=True,
-                          p_from_average_y=False, plot=True,
-                          n_perm="auto", seed=None, n_proc=1, verbose=True,
-                          nispace_object=None, fetch_x_kwargs=None, init_kwargs=None,
-                          fit_kwargs=None, clean_y_kwargs=None, colocalize_kwargs=None,
-                          permute_kwargs=None, correct_p_kwargs=None, plot_kwargs=None,
-                          return_nispace_only=False):
-    """Deprecated wrapper for :func:`colocalization`.
-
-    .. deprecated:: dev
-       Use :func:`colocalization` instead. Will be removed in the first non-dev release.
-    """
-    lgr.warning(_DEPR_FUNC_NAME.format(old="simple_colocalization", new="colocalization"))
-    return colocalization(
-        y=y, x=x, z=z, x_collection=x_collection, standardize=standardize,
-        space=space, data_space=data_space, parcellation_space=parcellation_space,
-        parcellation=parcellation, parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi, y_covariates=y_covariates,
-        colocalization_method=colocalization_method, mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations,
-        pooled_p=p_from_average_y,
-        plot=plot, n_perm=n_perm, seed=seed, n_proc=n_proc,
-        verbose=verbose, nispace_object=nispace_object, fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs, fit_kwargs=fit_kwargs, clean_y_kwargs=clean_y_kwargs,
-        colocalize_kwargs=colocalize_kwargs, permute_kwargs=permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs, plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
-    )
-
-
-def group_comparison(y, design, x="PET", z=None, x_collection=None, standardize="xz",
-                     space="MNI152NLin2009cAsym", data_space=None,
-                     parcellation_space=None, parcellation=_PARC_DEFAULT,
-                     parcellation_labels=None, parcellation_hemi=["L", "R"],
-                     colocalization_method="spearman", comparison_method=None,
-                     mc_method="fdr_bh", normalize_colocalizations=True, p_from_average_y=True,
-                     paired=False, plot_design_between=True,
-                     plot=True, n_perm=10000, seed=None, n_proc=1, verbose=True,
-                     nispace_object=None, fetch_x_kwargs=None, init_kwargs=None,
-                     fit_kwargs=None, clean_y_kwargs=None, transform_y_kwargs=None,
-                     colocalize_kwargs=None, permute_kwargs=None,
-                     correct_p_kwargs=None, plot_kwargs=None,
-                     return_nispace_only=False):
-    """Deprecated wrapper for :func:`group_colocalization`.
-
-    .. deprecated:: dev
-       Use :func:`group_colocalization` instead. Will be removed in the first non-dev release.
-    """
-    lgr.warning(_DEPR_FUNC_NAME.format(old="group_comparison", new="group_colocalization"))
-    return group_colocalization(
-        y=y, design=design, x=x, z=z, x_collection=x_collection, standardize=standardize,
-        space=space, data_space=data_space, parcellation_space=parcellation_space,
-        parcellation=parcellation, parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi, colocalization_method=colocalization_method,
-        comparison_method=comparison_method, mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations, pooled_p=p_from_average_y,
-        paired=paired, plot_design_between=plot_design_between,
-        plot=plot, n_perm=n_perm, seed=seed, n_proc=n_proc, verbose=verbose,
-        nispace_object=nispace_object, fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs, fit_kwargs=fit_kwargs, clean_y_kwargs=clean_y_kwargs,
-        transform_y_kwargs=transform_y_kwargs, colocalize_kwargs=colocalize_kwargs,
-        permute_kwargs=permute_kwargs, correct_p_kwargs=correct_p_kwargs,
-        plot_kwargs=plot_kwargs, return_nispace_only=return_nispace_only,
-    )
-
-
-def simple_xsea(y, x="mRNA", z=None, x_collection=None, x_background=None,
-                standardize="xz", space="MNI152NLin2009cAsym", data_space=None,
-                parcellation_space=None, parcellation=_PARC_DEFAULT,
-                parcellation_labels=None, parcellation_hemi=["L", "R"],
-                y_covariates=None, colocalization_method="spearman",
-                mc_method="fdr_bh", normalize_colocalizations=True,
-                xsea_aggregation_method=None, permute_sets=False,
-                p_from_average_y=False, plot=True,
-                n_perm="auto", seed=None, n_proc=1, verbose=True,
-                nispace_object=None, fetch_x_kwargs=None, init_kwargs=None,
-                fit_kwargs=None, clean_y_kwargs=None, colocalize_kwargs=None,
-                permute_kwargs=None, correct_p_kwargs=None, plot_kwargs=None,
-                return_nispace_only=False):
-    """Deprecated wrapper for :func:`xsea`.
-
-    .. deprecated:: dev
-       Use :func:`xsea` instead. Will be removed in the first non-dev release.
-    """
-    lgr.warning(_DEPR_FUNC_NAME.format(old="simple_xsea", new="xsea"))
-    return xsea(
-        y=y, x=x, z=z, x_collection=x_collection, x_background=x_background,
-        standardize=standardize, space=space, data_space=data_space,
-        parcellation_space=parcellation_space, parcellation=parcellation,
-        parcellation_labels=parcellation_labels, parcellation_hemi=parcellation_hemi,
-        y_covariates=y_covariates, colocalization_method=colocalization_method,
-        mc_method=mc_method, normalize_colocalizations=normalize_colocalizations,
-        xsea_aggregation_method=xsea_aggregation_method, permute_sets=permute_sets,
-        pooled_p=p_from_average_y,
-        plot=plot, n_perm=n_perm, seed=seed, n_proc=n_proc,
-        verbose=verbose, nispace_object=nispace_object, fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs, fit_kwargs=fit_kwargs, clean_y_kwargs=clean_y_kwargs,
-        colocalize_kwargs=colocalize_kwargs, permute_kwargs=permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs, plot_kwargs=plot_kwargs,
-        return_nispace_only=return_nispace_only,
     )

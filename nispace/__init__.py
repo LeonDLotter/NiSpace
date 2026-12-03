@@ -15,8 +15,7 @@ from .api import NiSpace
 from .workflows import (colocalization, group_colocalization, paired_colocalization,
                         correlate_within_region,
                         xsea, group_xsea,
-                        nimare_colocalization, nimare_xsea,
-                        simple_colocalization, simple_xsea, group_comparison)
+                        nimare_colocalization, nimare_xsea)
 from .transform import (SpaceTransformer, mni_to_mni, surf_to_surf, mni_to_surf, surf_to_mni,
                         compute_transform_displacement)
 from .core.nullmaps import NullMaps

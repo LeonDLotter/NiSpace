@@ -76,7 +76,7 @@ def test_partialspearman_ranks_z_too(rng):
     z_df = pd.DataFrame(z[np.newaxis, :], index=["z0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="partialspearman", verbose=False)
     got_z = nsp.get_colocalizations(method="partialspearman").iloc[0, 0]
@@ -103,7 +103,7 @@ def _nan_mismatch_nispace(rng, n_parcels=150):
         x=pd.DataFrame(x, index=["x0", "x1", "x2"], columns=labs),
         y=pd.DataFrame(y[None], index=["y0"], columns=labs),
         z=pd.DataFrame(z[None], index=["z0"], columns=labs),
-        parcellation=None, standardize=False, n_proc=1, verbose=False, return_self=False,
+        parcellation=None, standardize=False, n_proc=1, verbose=False,
     )
     nsp.fit()
     return nsp, x, y

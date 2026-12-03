@@ -376,7 +376,7 @@ def test_null_auto_detected_from_groups_permute(synthetic_nispace):
 
     nsp2 = NiSpace(x=nsp._X, y=pd.DataFrame(Y, index=y_labels, columns=nsp._Y.columns),
                   z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp2.fit()
     nsp2.transform_y("hedges(a,b)", groups=groups, verbose=False)
     nsp2.colocalize(method="pearson", verbose=False)
@@ -400,7 +400,7 @@ def test_null_xsea_still_unsupported(rng):
     y_df = pd.DataFrame(rng.normal(size=(1, n_parcels)), index=["y0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_xsea, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", xsea=True, verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=50, seed=0, verbose=False)
@@ -461,7 +461,7 @@ def test_null_sets_permutation_rejected(rng):
     y_df = pd.DataFrame(y, index=["y0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_xsea, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", xsea=True, verbose=False)
     nsp.permute(what="sets", n_perm=50, seed=0, verbose=False)
@@ -495,7 +495,7 @@ def _make_nsp(rng, n_parcels=40, n_x=2, with_z=False, with_nan=False):
         z = rng.normal(size=n_parcels)
         z_df = pd.DataFrame(z[np.newaxis, :], index=["z0"], columns=labels)
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -526,14 +526,14 @@ def test_pearson_rank_true_matches_spearman_exactly(rng):
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=labels)
 
     nsp_a = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                    n_proc=1, verbose=False, return_self=False)
+                    n_proc=1, verbose=False)
     nsp_a.fit()
     nsp_a.colocalize(method="pearson", rank=True, verbose=False)
     nsp_a.permute(what="maps", maps_method="random", n_perm=100, seed=42, verbose=False)
     out_a = diagnostics.local_colocalization(nsp_a, k=15, dist_mat=dist_mat, verbose=False)
 
     nsp_b = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                    n_proc=1, verbose=False, return_self=False)
+                    n_proc=1, verbose=False)
     nsp_b.fit()
     nsp_b.colocalize(method="spearman", verbose=False)
     nsp_b.permute(what="maps", maps_method="random", n_perm=100, seed=42, verbose=False)
@@ -624,7 +624,7 @@ def test_slow_path_null_groups_pathway(rng):
     nsp = NiSpace(x=pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=labels),
                  y=pd.DataFrame(Y, index=y_labels, columns=labels),
                  z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.transform_y("hedges(a,b)", groups=groups, verbose=False)
     nsp.colocalize(method="slr", verbose=False)
@@ -669,8 +669,8 @@ def test_gaussian_wide_fwhm_matches_plain_colocalize(rng, method):
     n_parcels = 30
     dist_mat = _index_dist_mat(n_parcels)
     nsp = _make_nsp(rng, n_parcels=n_parcels, n_x=2, with_z=True)
-    glob = nsp.colocalize(method=method, verbose=False, force_dict=True, r_to_z=False)
-    glob_df = next(iter(glob.values()))
+    nsp.colocalize(method=method, verbose=False, r_to_z=False)
+    glob_df = nsp.get_colocalizations(method=method, verbose=False)
 
     out = diagnostics.local_colocalization(nsp, fwhm_mm=1e6, dist_mat=dist_mat, null=False,
                                            verbose=False)
@@ -808,7 +808,7 @@ def _make_groups_nsp(rng, n_parcels=30, n_x=2, n_per_group=8):
     nsp = NiSpace(x=pd.DataFrame(X, index=x_labels, columns=parcel_labels),
                  y=pd.DataFrame(Y, index=y_labels, columns=parcel_labels),
                  z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.transform_y("elemdiff(a,b)", groups=groups, subjects=subjects, verbose=False)
     return nsp
@@ -867,7 +867,7 @@ def _make_multi_y_nsp(rng, n_parcels=30, n_x=1, n_y=10):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(n_y)], columns=labels)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 

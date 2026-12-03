@@ -33,7 +33,7 @@ def _set_size_labels(X):
 
 def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                       values="coloc", mc_method=None,
-                      sort=False, sort_order=None,
+                      sort_order=None,
                       annot_p=True, z_method="robust",
                       title=None, fig=None, ax=None, figsize=None,
                       kwargs=None, null_kwargs=None, clean_labels=True, rho_is_z=False,
@@ -61,7 +61,6 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
             orig_keys = list(nulls_dict[stat].keys())
             nulls_dict = dict(nulls_dict)
             nulls_dict[stat] = {orig_keys[i]: nulls_dict[stat][orig_keys[i]] for i in sort_order}
-        sort = False  # pre-sorted — disable catplot's own sorting
     
     # things to do for one-column results (everything with r2)
     if colocs_df.shape[1] == 1:
@@ -172,7 +171,7 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
         "legend": {"kwargs": {"title": legend_title}},
         "color_how": "cont",
         "color_which": "auto",
-        "sort_categories": sort
+        "sort_categories": False  # sorting is done above via sort_order
     }
     nullplot_kwargs = {
         "legend": {"kwargs": {"title": legend_title}},

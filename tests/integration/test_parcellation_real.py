@@ -15,7 +15,7 @@ from nispace.datasets import fetch_reference
 def _real_parcellation():
     x_df = fetch_reference("rsn", parcellation="Yan100", print_references=False, verbose=False)
     nsp = NiSpace(x=x_df, y=None, parcellation="Yan100", verbose=False,
-                  n_proc=1, return_self=False)
+                  n_proc=1)
     nsp.fit()
     return nsp._parc
 
@@ -57,7 +57,7 @@ def test_fit_does_not_eagerly_load_spin_mat_by_default():
     x_df = fetch_reference("rsn", parcellation="Schaefer100", print_references=False,
                            verbose=False)
     nsp = NiSpace(x=x_df, y=None, parcellation="Schaefer100", verbose=False,
-                  n_proc=1, return_self=False)
+                  n_proc=1)
     nsp.fit()
     parc = nsp._parc
     space = "fsaverage" if "fsaverage" in parc._spin_mats else next(iter(parc._spin_mats))

@@ -107,7 +107,6 @@ def test_nimare_colocalization_inherits_n_perm_from_nimare_nulls(ale_result):
     nsp = nimare_colocalization(
         y=ale_result.get_map("stat"), x=x, parcellation="Yan100",
         nimare_nulls=nulls, seed=0, plot=False, verbose=False,
-        return_nispace_only=True,   # single Y image -> label 0, auto-matched to "pain"
     )
     _, null_colocs = nsp.get_colocalizations(
         get_nulls=True, nulls_permute_what="ymaps", verbose=False

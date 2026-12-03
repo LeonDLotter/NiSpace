@@ -359,7 +359,7 @@ def test_between_regression_preserves_intercept(rng):
     x_df = pd.DataFrame(Y_true[np.newaxis, :], index=["x0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.clean_y(how="between", covariates_between=pd.Series(cov, name="cov"), verbose=False)
     Y_clean = nsp.get_y().to_numpy()
@@ -395,7 +395,7 @@ def test_irrelevant_covariate_does_not_destroy_colocalization(rng):
     assert coloc_before > 0.5  # sanity: the synthetic signal is actually detectable pre-cleaning
 
     nsp = NiSpace(x=x_df, y=y_df, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.clean_y(how="between", covariates_between=pd.Series(irrelevant_cov, name="cov"),
                 verbose=False)
@@ -423,7 +423,7 @@ def test_clean_y_between_return_design(between_setup):
 def _nsp_for_steps(rng, n=8, n_parcels=5):
     y_df = pd.DataFrame(rng.normal(size=(n, n_parcels)), columns=[f"p{i}" for i in range(n_parcels)])
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 

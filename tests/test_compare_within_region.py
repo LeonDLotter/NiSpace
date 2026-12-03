@@ -19,7 +19,7 @@ from nispace import NiSpace
 N_PARCELS = 12
 
 
-def _make(rng, n_per_group=12, effect=1.5, n_effect=3, paired=False, return_self=False,
+def _make(rng, n_per_group=12, effect=1.5, n_effect=3, paired=False,
           standardize=False):
     n = 2 * n_per_group
     groups = np.array(["HC"] * n_per_group + ["PAT"] * n_per_group)
@@ -33,7 +33,7 @@ def _make(rng, n_per_group=12, effect=1.5, n_effect=3, paired=False, return_self
     cols = [f"p{i}" for i in range(N_PARCELS)]
     y_df = pd.DataFrame(Y, index=[f"s{i}" for i in range(n)], columns=cols)
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=standardize,
-                  n_proc=1, verbose=False, return_self=return_self)
+                  n_proc=1, verbose=False)
     nsp.fit()
     return nsp, groups, subjects, Y
 
@@ -49,7 +49,8 @@ def unpaired(rng):
 
 def test_stat_is_transform_and_p_from_cached_nulls(unpaired):
     nsp, _, _ = unpaired
-    stat = nsp.compare_within_region(n_perm=300, seed=1, verbose=False)
+    nsp.compare_within_region(n_perm=300, seed=1, verbose=False)
+    stat = nsp.get_within_region_comparisons(mc_method=None, verbose=False)["stat"]
     np.testing.assert_allclose(stat.to_numpy(), nsp.get_y(verbose=False).to_numpy(), atol=1e-6)
     res = nsp.get_within_region_comparisons(mc_method=None, verbose=False)
     assert res["stat_type"] == "Hedges' g" and res["p_corr"] is None
@@ -91,7 +92,7 @@ def test_paired_p_matches_scipy_permutation_test(rng):
 
 def test_hedges_ranks_parcels_like_point_biserial_correlation(unpaired):
     nsp, groups, Y = unpaired
-    stat = nsp.compare_within_region(n_perm=50, verbose=False).to_numpy()[0]
+    stat = nsp.compare_within_region(n_perm=50, store=False, verbose=False).to_numpy()[0]
     rho = nsp.correlate_within_region(X=(groups == "PAT").astype(float), Y=Y, n_perm=0,
                                       store=False, verbose=False).to_numpy()[0]
     assert sps.spearmanr(stat, rho)[0] == pytest.approx(1.0)
@@ -102,7 +103,8 @@ def test_one_map_per_subject_is_averaged(rng, formula, caplog):
     nsp, groups, _, _ = _make(rng)
     nsp.transform_y(formula, groups=groups, verbose=False)
     with caplog.at_level(logging.INFO, logger="nispace"):
-        stat = nsp.compare_within_region(n_perm=100, seed=2, verbose=True)
+        nsp.compare_within_region(n_perm=100, seed=2, verbose=True)
+        stat = nsp.get_within_region_comparisons(mc_method=None, verbose=False)["stat"]
     np.testing.assert_allclose(stat.to_numpy()[0],
                                nsp.get_y(verbose=False).to_numpy().mean(axis=0), atol=1e-5)
     key = f"ytrans-{formula.lower()}_compwithin"
@@ -116,7 +118,8 @@ def test_paired_one_map_per_subject_is_averaged(rng, formula):
     nsp, groups, subjects, _ = _make(rng, paired=True)
     nsp._Y = nsp._Y + 20                        # positive ratio scale for prc
     nsp.transform_y(formula, groups=groups, subjects=subjects, verbose=False)
-    stat = nsp.compare_within_region(n_perm=100, verbose=False)
+    nsp.compare_within_region(n_perm=100, verbose=False)
+    stat = nsp.get_within_region_comparisons(mc_method=None, verbose=False)["stat"]
     np.testing.assert_allclose(stat.to_numpy()[0],
                                nsp.get_y(verbose=False).to_numpy().mean(axis=0), atol=1e-4)
 
@@ -189,7 +192,7 @@ def test_binary_y_raises(rng):
     Y = (rng.normal(size=(10, N_PARCELS)) > 0).astype(float)
     y_df = pd.DataFrame(Y, columns=[f"p{i}" for i in range(N_PARCELS)])
     nsp = NiSpace(x=y_df.iloc[:2], y=y_df, parcellation=None, standardize=False, n_proc=1,
-                  verbose=False, return_self=False, binary_y=True)
+                  verbose=False, binary_y=True)
     nsp.fit()
     with pytest.raises(ValueError, match="binary"):
         nsp.compare_within_region(n_perm=10, verbose=False)
@@ -289,8 +292,8 @@ def test_covariates_use_freedman_lane(rng):
 
 # ── storage and accessor ──────────────────────────────────────────────────────
 
-def test_return_self_and_store(rng):
-    nsp, groups, _, _ = _make(rng, return_self=True)
+def test_returns_self_when_storing(rng):
+    nsp, groups, _, _ = _make(rng)
     nsp.transform_y("hedges(PAT,HC)", groups=groups, verbose=False)
     assert nsp.compare_within_region(n_perm=20, verbose=False) is nsp
     nsp2, groups, _, _ = _make(rng)

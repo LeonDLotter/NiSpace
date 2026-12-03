@@ -296,7 +296,7 @@ def synthetic_nispace_xsea(rng):
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     return nsp
 
@@ -385,7 +385,7 @@ def test_full_workflow_signed_vs_default_pearson(rng):
     y_df = pd.DataFrame(y[np.newaxis, :], index=["y0"], columns=parcel_labels)
 
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                 n_proc=1, verbose=False, return_self=False)
+                 n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     default = diagnostics.regional_influence(nsp, method="pearson", signed=False, verbose=False)

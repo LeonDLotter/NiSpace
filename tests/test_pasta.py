@@ -291,7 +291,7 @@ def test_colocalization_workflow(data, caplog):
     with caplog.at_level(logging.WARNING):
         nsp = workflows.colocalization(
             y=Y.iloc[:1], x=X, parcellation=None, colocalization_method="pearson",
-            plot=False, verbose=False, return_nispace_only=True,
+            plot=False, verbose=False,
             permute_kwargs={"maps_method": "pasta", "maps_coords": coords})
     assert "null colocalizations" not in caplog.text  # normalization skipped, no error
     p = nsp.get_p_values()
@@ -309,7 +309,7 @@ def test_group_colocalization_workflow_raises(data):
     with pytest.raises(ValueError, match="what='maps'"):
         workflows.group_colocalization(
             y=Y, design=design, x=X, parcellation=None, plot=False, verbose=False,
-            n_perm=20, return_nispace_only=True,
+            n_perm=20,
             permute_kwargs={"maps_method": "pasta", "maps_coords": coords})
 
 

@@ -30,7 +30,7 @@ def permuted_nispace(toy_regression):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(Y.shape[0])], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     nsp.permute(what="maps", maps_method="random", n_perm=200, seed=1, verbose=False)
@@ -48,7 +48,7 @@ def unpermuted_nispace(toy_regression):
     x_df = pd.DataFrame(X, index=[f"x{i}" for i in range(n_x)], columns=parcel_labels)
     y_df = pd.DataFrame(Y, index=[f"y{i}" for i in range(Y.shape[0])], columns=parcel_labels)
     nsp = NiSpace(x=x_df, y=y_df, z=None, parcellation=None, standardize=False,
-                  n_proc=1, verbose=False, return_self=False)
+                  n_proc=1, verbose=False)
     nsp.fit()
     nsp.colocalize(method="pearson", verbose=False)
     return nsp
