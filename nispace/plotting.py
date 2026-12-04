@@ -33,6 +33,34 @@ def _p_label(mc_method=None):
     return rf"$p_{{\mathrm{{{sub}}}}}$"
 
 
+def _math_italic(text):
+    """`text` in italic math text, with math-text special characters escaped. "-" becomes a
+    Unicode hyphen (U+2010), as in _p_label()."""
+    text = str(text).replace("\\", "/")
+    for ch in "_$%#&{}":
+        text = text.replace(ch, "\\" + ch)
+    for ch in "^~-":
+        text = text.replace(ch, "‐")
+    text = text.replace(" ", r"\ ")
+    return rf"$\mathit{{{text}}}$"
+
+
+def _z_regression_label(regress_x, regress_y, zy_matched=False, z_names=(), max_names=3):
+    """One title line describing a Z regression, e.g. "Z regressed from X and Y (gm, si)" with
+    the Z names in italics, or the number of Z maps if there are more than `max_names`. None if
+    nothing was regressed."""
+    sides = " and ".join(s for s, on in (("X", regress_x), ("Y", regress_y)) if on)
+    if not sides:
+        return None
+    z_names = list(z_names)
+    if zy_matched or len(z_names) > max_names or not z_names:
+        detail = f"({len(z_names)} maps)" if z_names else ""
+    else:
+        detail = "(" + ", ".join(_math_italic(n) for n in z_names) + ")"
+    return " ".join(p for p in ("Y-matched Z" if zy_matched else "Z", "regressed from", sides,
+                                detail) if p)
+
+
 def nice_stats_labels(string, add_dollars=True):
     """Map an internal stat/method name (e.g. "pearson", "cohen") to a nicely
     formatted display label (e.g. "Pearson's Rho"), optionally wrapped in
@@ -44,8 +72,6 @@ def nice_stats_labels(string, add_dollars=True):
         "beta": "Beta",
         "spearman": "Spearman's Rho",
         "pearson": "Pearson's Rho",
-        "partialpearson": "Partial Pearson's Rho",
-        "partialspearman": "Partial Spearman's Rho",
         "mi": "Mutual Information",
         "mlr": "MLR",
         "slr": "SLR",

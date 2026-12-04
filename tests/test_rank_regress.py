@@ -2,9 +2,9 @@
 transform used by colocalize()/regional_influence()/regional_contribution().
 
 Regression test for a real bug: when both rank=True and regress=True apply
-(e.g. partialspearman with Z), the rank2d() result was silently discarded --
+(spearman with Z regression), the rank2d() result was silently discarded --
 regress_z_fun was called on the original raw array instead of the ranked
-one, making partialspearman silently compute exactly what partialpearson
+one, making Spearman with Z regression silently compute exactly what partial Pearson
 computes. Fixed by chaining consistently through `arr_out`. The bug was
 specific to the plain-ndarray and plain-dict branches (cases 1 and 3) --
 the list branches (case 2, used for null maps) already chained correctly
@@ -63,7 +63,7 @@ def test_regress_zy_matched(rng):
 
 def test_rank_and_regress_chains_correctly_ndarray(rng):
     """The regression test: rank must be applied BEFORE regress, not silently
-    discarded (this is exactly the partialspearman-with-Z bug)."""
+    discarded (this is exactly the spearman-with-Z bug)."""
     arr = rng.normal(size=(2, 30))
     z = rng.normal(size=(1, 30))
     out = _rank_regress(arr=arr.copy(), rank=True, regress=True, z=z.copy(),
@@ -124,7 +124,7 @@ def test_rank_and_regress_correct_list_of_dicts(rng):
 
 # ── maps fully explained by Z ────────────────────────────────────────────────
 # Their residuals are rounding noise (~eps relative to the map); correlating that noise gave
-# arbitrary partial correlations, or a spurious r = 1 between two such maps (partialspearman
+# arbitrary partial correlations, or a spurious r = 1 between two such maps (spearman with Z
 # raised "colocalization equal to 1"). They are now set to exactly constant -> NaN correlations.
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -139,7 +139,7 @@ def test_fully_explained_rows_become_constant(rng, dtype):
     assert np.allclose(out[1], residuals_nan(x=z[0], y=arr[1]), equal_nan=True)
 
 
-@pytest.mark.parametrize("method", ["partialpearson", "partialspearman"])
+@pytest.mark.parametrize("method", ["pearson", "spearman"])
 def test_partial_coloc_nan_for_maps_explained_by_z(rng, method):
     import pandas as pd
     from nispace import NiSpace

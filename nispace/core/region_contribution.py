@@ -17,8 +17,8 @@ quadrant label is the actual point of this feature: it lets callers filter
 to just the co-elevation quadrant instead of conflating it with
 co-depression under one signed number.
 
-Scoped to the 4 bidirectional correlation methods only (pearson/spearman/
-partialpearson/partialspearman) -- quadrants aren't a meaningful concept for
+Scoped to the bidirectional correlation methods only (pearson/spearman, with or
+without Z regression) -- quadrants aren't a meaningful concept for
 R^2-based methods, and those methods' primary stat has no "high/low" side to
 begin with.
 """
@@ -31,7 +31,7 @@ lgr = logging.getLogger(__name__)
 from .region_influence import _get_aggr_fun_axis0
 
 
-_CONTRIBUTION_METHODS = {"pearson", "spearman", "partialpearson", "partialspearman"}
+_CONTRIBUTION_METHODS = {"pearson", "spearman"}
 
 
 def _zscore_nan_pair(x, y):

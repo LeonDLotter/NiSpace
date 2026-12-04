@@ -46,12 +46,12 @@ def test_annotated_r_matches_colocalize(rng, method, _nsp):
         assert _panel_r(ax) == pytest.approx(expected[lab], abs=0.006)
 
 
-def test_partial_plots_residuals_and_matches_partialspearman(rng, _nsp):
+def test_z_regression_plots_residuals_and_matches_spearman(rng, _nsp):
     x = pd.DataFrame(rng.normal(size=(2, N_PARCELS)), index=["a", "b"])
     y = rng.normal(size=(1, N_PARCELS))
     nsp = _nsp(x, y, z=rng.normal(size=(1, N_PARCELS)))
-    nsp.colocalize("partialspearman", r_to_z=False)
-    expected = nsp.get_colocalizations("partialspearman").iloc[0]
+    nsp.colocalize("spearman", r_to_z=False)
+    expected = nsp.get_colocalizations("spearman").iloc[0]
     fig, axes = nsp.plot(kind="correlation", show=False)
     assert "residual" in axes[0].get_ylabel()
     for ax, lab in zip(axes, ["a", "b"]):
@@ -236,8 +236,8 @@ def test_lines_partial_slopes_are_partial_correlations(rng, _nsp):
     x = pd.DataFrame(rng.normal(size=(1, N_PARCELS)), index=["a"])
     y = rng.normal(size=(5, N_PARCELS))
     nsp = _nsp(x, y, z=rng.normal(size=(1, N_PARCELS)))
-    nsp.colocalize("partialspearman", r_to_z=False)
-    expected = nsp.get_colocalizations("partialspearman").iloc[:, 0].to_numpy()
+    nsp.colocalize("spearman", r_to_z=False)
+    expected = nsp.get_colocalizations("spearman").iloc[:, 0].to_numpy()
     fig, axes = nsp.plot(kind="correlation", Y_maps="all",
                          plot_kwargs={"mean_line": False, "standardize": True}, show=False)
     np.testing.assert_allclose(_line_slopes(axes[0]), expected, atol=1e-6)
@@ -309,3 +309,83 @@ def test_square_panels_by_default(rng, _nsp, y_rows):
     fig, axes = nsp.plot(kind="correlation", Y_maps=y_maps, plot_kwargs={"box_aspect": None},
                          show=False)
     assert all(ax.get_box_aspect() is None for ax in axes)
+
+
+# ── Z regression in plots (partial/semi-partial labels, auto title) ──────────────────────────
+
+def _all_texts(fig):
+    import matplotlib.text
+    return [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
+
+
+@pytest.mark.parametrize("regress_z, x_res, y_res, label", [
+    ("xy", True, True, "partial"),
+    ("x", True, False, "semi-partial"),
+    ("y", False, True, "semi-partial"),
+    (False, False, False, None),
+])
+def test_correlation_plot_marks_z_regressed_sides(rng, _nsp, regress_z, x_res, y_res, label):
+    x = pd.DataFrame(rng.normal(size=(1, N_PARCELS)), index=["a"])
+    y = rng.normal(size=(1, N_PARCELS))
+    nsp = _nsp(x, y, z=rng.normal(size=(1, N_PARCELS)))
+    nsp.colocalize("pearson", regress_z=regress_z, r_to_z=False)
+    expected = nsp.get_colocalizations("pearson").iloc[0, 0]
+    fig, axes = nsp.plot(kind="correlation", show=False)
+    ax = axes[0]
+    assert _panel_r(ax) == pytest.approx(expected, abs=0.006)
+    assert ("residual" in ax.get_xlabel()) == x_res
+    assert ("residual" in ax.get_ylabel()) == y_res
+    annot = ax.texts[0].get_text()
+    if label == "partial":
+        assert annot.startswith("partial ")
+    elif label == "semi-partial":
+        assert annot.startswith("semi-partial ")
+    else:
+        assert "partial" not in annot
+
+
+def test_correlation_plot_clean_y_counts_as_y_regression(rng, _nsp):
+    x = pd.DataFrame(rng.normal(size=(1, N_PARCELS)), index=["a"])
+    y = rng.normal(size=(1, N_PARCELS))
+    nsp = _nsp(x, y, z=rng.normal(size=(1, N_PARCELS)))
+    nsp.clean_y(how="within", covariates_within="z", verbose=False)
+    nsp.colocalize("spearman", r_to_z=False)  # Z regressed from X only (Y already clean)
+    expected = nsp.get_colocalizations("spearman").iloc[0, 0]
+    fig, axes = nsp.plot(kind="correlation", show=False)
+    assert _panel_r(axes[0]) == pytest.approx(expected, abs=0.006)
+    assert "residual" in axes[0].get_xlabel() and "residual" in axes[0].get_ylabel()
+    assert axes[0].texts[0].get_text().startswith("partial ")
+
+
+def test_categorical_auto_title_names_z(rng, _nsp):
+    x = pd.DataFrame(rng.normal(size=(3, N_PARCELS)), index=["a", "b", "c"])
+    y = rng.normal(size=(1, N_PARCELS))
+    z = pd.DataFrame(rng.normal(size=(2, N_PARCELS)), index=["gm_density", "si"])
+    nsp = _nsp(x, y, z=z)
+    nsp.colocalize("spearman")
+    nsp.plot(show=False)
+    title = [t for t in _all_texts(plt.gcf()) if "regressed" in t]
+    assert title and "Z regressed from X and Y" in title[0]
+    assert r"$\mathit{gm\_density}$" in title[0] and r"$\mathit{si}$" in title[0]
+    plt.gcf().canvas.draw()  # the math text renders
+    # one side only
+    nsp.colocalize("spearman", regress_z="x")
+    nsp.plot(show=False)
+    assert any("Z regressed from X (" in t for t in _all_texts(plt.gcf()))
+    # no regression: no line; custom titles are used verbatim
+    nsp.colocalize("spearman", regress_z=False)
+    nsp.plot(show=False)
+    assert not any("regressed" in t for t in _all_texts(plt.gcf()))
+    nsp.colocalize("spearman", regress_z=True)
+    nsp.plot(title="mine", show=False)
+    assert not any("regressed" in t for t in _all_texts(plt.gcf()))
+
+
+def test_z_regression_label_counts_many_z_maps():
+    from nispace.plotting import _z_regression_label, _math_italic
+    names = ["a", "b", "c", "d", "e"]
+    assert _z_regression_label(True, True, z_names=names) == "Z regressed from X and Y (5 maps)"
+    assert _z_regression_label(False, True, zy_matched=True, z_names=names[:2]) == \
+        "Y-matched Z regressed from Y (2 maps)"
+    assert _z_regression_label(False, False, z_names=names) is None
+    assert _math_italic("a_b c-d$") == "$\\mathit{a\\_b\\ c‐d\\$}$"

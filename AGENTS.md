@@ -166,7 +166,8 @@ one target, and mRNA is not protein. Before interpreting a single map, look deep
   among many correlated maps is a hit for the family, not for one member.
 - **Shared spatial axes:** `nispace.diagnostics.shared_axes()` checks whether the user's map and
   the reference maps share known axes. `nispace.datasets.fetch_axes()` provides the axes;
-  `NiSpace(z=...)` with a partial method (`colocalize("partialspearman")`) controls for them.
+  passing them as `NiSpace(z=...)` controls for them: `colocalize()` then regresses Z from X
+  and Y (a partial correlation), and plots mark the Z regression.
 - **Unique vs. shared contributions:** multivariate methods, e.g. `colocalize("dominance")`
   (how much each map adds beyond the others) or `"mlr"`. They help, but cannot fully separate
   intercorrelated maps: shared variance has to be assigned somehow (dominance analysis splits

@@ -335,13 +335,13 @@ def test_z_axis_combined_parcellation_coverage_raises(rng):
         nsp.fit()
 
 
-def test_z_axis_partialspearman_equals_manual_residualization(rng):
+def test_z_axis_spearman_equals_manual_residualization(rng):
     from scipy.stats import rankdata
     x, y = rng.normal(size=(1, 68)), rng.normal(size=(1, 68))
     nsp = NiSpace(x=x, y=y, z="radial", parcellation="DesikanKilliany", standardize=False,
                   verbose=False).fit()
-    nsp.colocalize("partialspearman", r_to_z=False)
-    rho = nsp.get_colocalizations("partialspearman").iloc[0, 0]
+    nsp.colocalize("spearman", r_to_z=False)
+    rho = nsp.get_colocalizations("spearman").iloc[0, 0]
     zr = rankdata(fetch_axes("DesikanKilliany", "radial", verbose=False).values[0])
 
     def resid(v):

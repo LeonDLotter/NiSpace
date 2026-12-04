@@ -9,7 +9,7 @@ case it's ``|stat_full[y]| - |stat_loo_excluding_i[y]|``.
 Why default to the absolute-value version: mlr/dominance/pls/pcr/mi/slr use
 an inherently unsigned stat (R^2, MI -- never negative), so their delta is
 already "does this region help or hurt the fit/dependency strength," with
-no notion of direction. pearson/spearman/partialpearson/partialspearman use
+no notion of direction. pearson/spearman use
 a signed stat (rho), so their *raw* (signed=True) delta additionally encodes
 direction -- positive delta means the region pulls the correlation toward
 +1, negative means it pulls toward -1, regardless of the sign of rho itself
@@ -23,8 +23,8 @@ correlation methods (a no-op for the unsigned-stat methods, since
 
 Two engines:
 - "analytic": closed-form case-deletion identities (stats/loo.py) -- exact,
-  O(n_parcels) total. Only available for pearson/spearman/partialpearson/
-  partialspearman/mlr (the methods with a closed-form fit).
+  O(n_parcels) total. Only available for pearson/spearman/mlr (the methods with a
+  closed-form fit).
 - "bruteforce": reruns the actual colocalization closure with each region
   excluded -- exact by construction, works for any method whose internal
   masks are recomputed fresh from the passed-in X/y (i.e. every supported
@@ -34,7 +34,7 @@ Two engines:
 
 Output shape per Y-row depends on whether the method fits one joint model
 per Y-row (mlr/dominance/pls/pcr -> one (n_parcels,) profile) or one model
-per X-predictor/gene (pearson/spearman/partialpearson/partialspearman/mi/
+per X-predictor/gene (pearson/spearman/mi/
 slr, and any XSEA call, which aggregates per set instead of per X-map ->
 one (n_x_or_n_sets, n_parcels) profile). Both engines determine this
 generically from the shape of the underlying colocalization stat, no
@@ -53,7 +53,7 @@ from ..stats.misc import rho_to_z
 from ..utils.utils import nan_detector
 
 
-_ANALYTIC_METHODS = {"pearson", "spearman", "partialpearson", "partialspearman", "mlr"}
+_ANALYTIC_METHODS = {"pearson", "spearman", "mlr"}
 # methods that fit one joint model on the parcels complete in ALL X maps (listwise);
 # every other method treats each X map (or set member) separately (pairwise)
 _LISTWISE_METHODS = {"mlr", "dominance", "pls", "pcr"}
@@ -66,7 +66,7 @@ _BRUTEFORCE_N_WARN_THRESHOLD = 1000
 # negative (worse fit than the intercept-only baseline, more likely with fewer
 # observations after one is excluded) -- so `abs()` must be gated explicitly on
 # method identity here, not relied on as a coincidental no-op for "unsigned" stats.
-_SIGNED_METHODS = {"pearson", "spearman", "partialpearson", "partialspearman"}
+_SIGNED_METHODS = {"pearson", "spearman"}
 
 
 def _get_aggr_fun_axis0(xsea_method):
@@ -225,8 +225,7 @@ def _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=np.float3
 
     ``signed=False`` (default) takes the absolute value of the full-data and
     per-exclusion stat before differencing, but only when `stat == "rho"` --
-    the only stat name any of the 4 bidirectional (pearson/spearman/
-    partialpearson/partialspearman) methods produce (see _COLOC_METHODS).
+    the only stat name the bidirectional (pearson/spearman) methods produce (see _COLOC_METHODS).
     Every other stat (r2/mi/sum/individual/...) is left untouched regardless
     of `signed`: R^2-based stats are not reliably >= 0 under adj_r2=True
     (adjusted R^2 can go negative), so abs() must be gated on the stat being
@@ -345,8 +344,7 @@ def _get_region_influence_fun(method, engine, n_parcels, y_colocalize_fun=None, 
             lgr.warning(
                 f"Brute-force regional_influence() reruns colocalize() once per excluded "
                 f"region ({n_parcels} regions here) -- this can be very slow. Consider "
-                f"engine='analytic' if '{method}' supports it (pearson/spearman/"
-                "partialpearson/partialspearman/mlr)."
+                f"engine='analytic' if '{method}' supports it (pearson/spearman/mlr)."
             )
         fun = _get_region_influence_fun_bruteforce(y_colocalize_fun, stat, dtype=dtype, xsea=xsea,
                                                    signed=signed, rerank=rerank,

@@ -78,8 +78,8 @@ def _reference_fl(Y, nuisance, protect, g, pis, formula, subjects=None):
 def test_row_permutations_reproduce_label_shuffle(rng, paired):
     g = np.r_[np.zeros(6), np.ones(6)].astype(int)
     subjects = np.r_[np.arange(6), np.arange(6)] if paired else None
-    labels = permute_groups(g, subjects=subjects, paired=paired, n_perm=20, seed=5)
-    rows = _row_permutations(g, subjects, paired=paired, n_perm=20, seed=5)
+    labels = permute_groups(g, subjects=subjects, dependent=paired, n_perm=20, seed=5)
+    rows = _row_permutations(g, subjects, dependent=paired, n_perm=20, seed=5)
     for lab, pi in zip(labels, rows):
         # label shuffling gives row j the label lab[j]; the row permutation puts row pi[k] where
         # the original label g[k] is: the same assignment
@@ -96,9 +96,9 @@ def test_intercept_only_freedman_lane_equals_label_shuffle(rng, paired):
     fl = _FreedmanLane(Y, steps=[], keep=np.ones(len(g), bool),
                        subjects=subjects if paired else None)
     c_lab = generate_group_nulls(Y.astype(np.float32), g, subjects, at, 40, seed=3,
-                                 paired=paired, verbose=False)
+                                 dependent=paired, verbose=False)
     c_fl = generate_group_nulls(Y.astype(np.float32), g, subjects, at, 40, seed=3,
-                                paired=paired, fl=fl, verbose=False)
+                                dependent=paired, fl=fl, verbose=False)
     np.testing.assert_allclose(c_fl, c_lab, atol=1e-5)
 
 
@@ -138,8 +138,8 @@ def test_freedman_lane_matches_reference(rng, paired):
     fl = _FreedmanLane(step["Y_pre"], [step], np.ones(len(g), bool),
                        subjects=subjects if paired else None)
     cube = generate_group_nulls(nsp._Y.to_numpy(np.float32), g, subjects, _transform(formula),
-                                30, seed=1, paired=paired, fl=fl, verbose=False)
-    pis = _row_permutations(g, subjects, paired=paired, n_perm=30, seed=1)
+                                30, seed=1, dependent=paired, fl=fl, verbose=False)
+    pis = _row_permutations(g, subjects, dependent=paired, n_perm=30, seed=1)
     ref = _reference_fl(step["Y_pre"].astype(float), step["nuisance"].astype(float),
                         step["protect"].astype(float), g, pis, formula,
                         subjects=subjects if paired else None)
@@ -195,7 +195,7 @@ def test_freedman_lane_per_parcel_fpr_is_nominal(paired):
         obs = nsp.get_y(verbose=False).to_numpy()[0]
         cube = generate_group_nulls(nsp._Y.to_numpy(np.float32), g, subjects,
                                     _transform("pairedcohen(b,a)" if paired else "hedges(b,a)"),
-                                    199, seed=1, paired=paired, verbose=False)[0]
+                                    199, seed=1, dependent=paired, verbose=False)[0]
         p_lab = (1 + (np.abs(cube) >= np.abs(obs)).sum(0)) / 200
         fpr_labels.append((p_lab < 0.05).mean())
     assert 0.03 <= np.mean(fpr_fl) <= 0.07
@@ -250,7 +250,7 @@ def test_paired_constant_covariates_are_reported(rng, caplog):
     nsp.transform_y("pairedcohen(PAT,HC)", groups=labels, subjects=subjects.astype(str))
     with caplog.at_level(logging.INFO, logger="nispace"):
         nsp.compare_within_region(n_perm=20, verbose=True)
-    assert "Covariates constant within subjects drop out of the paired comparison: age" \
+    assert "Covariates constant within subjects drop out of the dependent-groups comparison: age" \
         in caplog.text
 
 

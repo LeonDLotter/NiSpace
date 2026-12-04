@@ -613,7 +613,42 @@ def test_permute_groups_paired_without_subjects(rng):
     nsp.permute(what="groups", n_perm=20, verbose=False)
     p = nsp.get_p_values(verbose=False)
     assert np.isfinite(p.to_numpy()).all()
-    assert nsp._nulls["groups_null_info"]["paired"] is True
+    assert nsp._nulls["groups_null_info"]["dependent"] is True
+
+
+def test_permute_groups_dependent_and_deprecated_paired_alias(rng, caplog):
+    """#89: groups_dependent replaces groups_paired; the old name still works with a warning."""
+    import logging
+    nsp, groups = _grouped_nispace_data(rng)
+    nsp.colocalize(method="pearson", Y_transform="pairedcohen(b,a)", groups=groups,
+                   verbose=False)
+    nsp.permute(what="groups", n_perm=10, groups_dependent=True, seed=1, verbose=False)
+    p_new = nsp.get_p_values(verbose=False)
+    with caplog.at_level(logging.WARNING, logger="nispace"):
+        nsp.permute(what="groups", n_perm=10, groups_paired=True, seed=1, maps_use_existing=False,
+                    verbose=False)
+    assert "renamed to 'groups_dependent'" in caplog.text and "removed in NiSpace 0.2.0" in caplog.text
+    pd.testing.assert_frame_equal(nsp.get_p_values(verbose=False), p_new)
+    with pytest.raises(TypeError, match="not both"):
+        nsp.permute(what="groups", n_perm=10, groups_paired=True, groups_dependent=True,
+                    verbose=False)
+    with pytest.raises(TypeError, match="groups_pared"):
+        nsp.permute(what="groups", n_perm=10, groups_pared=True, verbose=False)
+    with pytest.raises(ValueError, match="'groups_dependent' must be"):
+        nsp.permute(what="groups", n_perm=10, groups_dependent="yes", verbose=False)
+
+
+def test_permute_groups_function_paired_alias(caplog):
+    import logging
+    from nispace.stats.misc import permute_groups
+    groups, subjects = np.repeat([0, 1], 5), np.tile(np.arange(5), 2)
+    new = permute_groups(groups, dependent=True, subjects=subjects, n_perm=3, seed=0)
+    with caplog.at_level(logging.WARNING, logger="nispace"):
+        old = permute_groups(groups, paired=True, subjects=subjects, n_perm=3, seed=0)
+    assert "renamed to 'dependent'" in caplog.text
+    assert all(np.array_equal(a, b) for a, b in zip(new, old))
+    with pytest.raises(TypeError, match="not both"):
+        permute_groups(groups, paired=True, dependent=False, subjects=subjects)
 
 
 def test_permute_groups_raises_if_y_changed_after_transform(rng):
@@ -805,11 +840,11 @@ def _meff_nsp(rng, method, with_z):
 
 
 @pytest.mark.parametrize("method,with_z", [("pearson", False), ("spearman", False),
-                                           ("partialpearson", True),
-                                           ("partialspearman", True)])
+                                           ("pearson", True),
+                                           ("spearman", True)])
 def test_correct_p_meff_uses_maps_as_colocalized(rng, method, with_z):
     """Meff is computed from X as the colocalization saw it: ranked for spearman methods,
-    residualized on Z for partial methods (Z ranked too for partialspearman)."""
+    residualized on Z with Z regression (Z ranked too for spearman)."""
     from nispace.stats.coloc import rank2d
     from nispace.stats.misc import compute_meff, residuals_nan
     nsp, X, z = _meff_nsp(rng, method, with_z)

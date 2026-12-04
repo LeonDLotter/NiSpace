@@ -2,13 +2,12 @@
 - null_to_p
 - rho_to_z / z_to_rho
 - residuals_nan / partial_residuals_nan (ground-truth checked against
-  statsmodels.OLS -- these back the actual "partialpearson"/"partialspearman"
-  colocalize() code path and clean_y()'s "protect" covariate-regression mode,
+  statsmodels.OLS -- these back colocalize()'s Z regression code path and clean_y()'s "protect" covariate-regression mode,
   see nispace.stats.coloc.partialpearson's docstring)
 - pca (ground-truth checked against sklearn.decomposition.PCA)
 - family-wise corrections: maxT_correction / step_maxT_correction (pinned against
   their pre-refactor outputs) and minP_correction / step_minP_correction
-- permute_groups: every strategy, paired and unpaired
+- permute_groups: every strategy, dependent and independent groups
 """
 
 import numpy as np
@@ -759,7 +758,7 @@ def test_permute_groups_prop_string_labels(paired):
     """Regression: "prop" built the result in a float NaN array, so string labels
     crashed (the API dummy-codes groups first; direct calls didn't)."""
     groups = np.repeat(["hc", "pat"], 4)
-    kw = dict(paired=True, subjects=np.tile(np.arange(4), 2)) if paired else {}
+    kw = dict(dependent=True, subjects=np.tile(np.arange(4), 2)) if paired else {}
     perm = permute_groups(groups, strategy="prop", seed=0, **kw)
     assert perm.dtype == groups.dtype
     assert sorted(perm) == sorted(groups)
@@ -780,7 +779,7 @@ def test_permute_groups_paired_permutes_within_subject(strategy):
     n_sub, n_ses = 9, 2
     groups = np.repeat(np.arange(n_ses), n_sub)
     subjects = np.tile(np.arange(n_sub), n_ses)
-    for perm in permute_groups(groups, strategy=strategy, paired=True, subjects=subjects,
+    for perm in permute_groups(groups, strategy=strategy, dependent=True, subjects=subjects,
                                n_perm=10, seed=0):
         for sub in range(n_sub):
             assert sorted(perm[subjects == sub]) == list(range(n_ses))
@@ -791,11 +790,11 @@ def test_permute_groups_paired_permutes_within_subject(strategy):
 
 
 @pytest.mark.parametrize("strategy,kw", [("shuffle", {}), ("prop", {}), ("draw", {}),
-                                         ("prop", {"paired": True}),
-                                         ("shuffle", {"paired": True})])
+                                         ("prop", {"dependent": True}),
+                                         ("shuffle", {"dependent": True})])
 def test_permute_groups_seed_reproducible_and_n_perm_shape(strategy, kw):
     groups = np.repeat([0, 1], 6)
-    if kw.get("paired"):
+    if kw.get("dependent"):
         kw = dict(kw, subjects=np.tile(np.arange(6), 2))
     a = permute_groups(groups, strategy=strategy, n_perm=5, seed=3, **kw)
     b = permute_groups(groups, strategy=strategy, n_perm=5, seed=3, **kw)
@@ -810,14 +809,14 @@ def test_permute_groups_errors():
     groups = np.repeat([0, 1], 3)
     subjects = np.tile([1, 2, 3], 2)
     with pytest.raises(ValueError, match="requires argument 'subjects'"):
-        permute_groups(groups, paired=True)
+        permute_groups(groups, dependent=True)
     with pytest.raises(ValueError, match="Number of subjects"):
-        permute_groups(groups, paired=True, subjects=subjects[:-1])
+        permute_groups(groups, dependent=True, subjects=subjects[:-1])
     with pytest.raises(ValueError, match="same number of samples"):
-        permute_groups(np.array([0, 0, 0, 1, 1, 1, 1]), paired=True,
+        permute_groups(np.array([0, 0, 0, 1, 1, 1, 1]), dependent=True,
                        subjects=np.array([1, 2, 3, 1, 2, 3, 4]))
-    with pytest.raises(ValueError, match="Unknown unpaired"):
+    with pytest.raises(ValueError, match="for independent groups"):
         permute_groups(groups, strategy="bogus")
-    with pytest.raises(ValueError, match="Unknown paired"):
-        permute_groups(groups, strategy="draw", paired=True, subjects=subjects)
+    with pytest.raises(ValueError, match="for dependent groups"):
+        permute_groups(groups, strategy="draw", dependent=True, subjects=subjects)
 

@@ -5,8 +5,8 @@ regional_influence()/regional_contribution():
 1. `rank` staleness -- must default to a function of *this* call's method,
    not leak in from whatever a previous, possibly different-method call
    last used.
-2. `partialspearman` with Z didn't rank Z, silently computing something
-   between partialpearson and the standard partial-Spearman definition.
+2. Spearman with Z regression didn't rank Z, silently computing something
+   between partial Pearson and the standard partial-Spearman definition.
 """
 
 import numpy as np
@@ -59,8 +59,8 @@ def test_explicit_rank_override_does_not_leak_to_other_methods(synthetic_nispace
     assert nsp._coloc_kwargs_by_method["mlr"]["rank"] is True
 
 
-def test_partialspearman_ranks_z_too(rng):
-    """partialspearman must match the standard definition of partial Spearman
+def test_spearman_with_z_ranks_z_too(rng):
+    """spearman with Z regression must match the standard definition of partial Spearman
     correlation: rank X, Y, AND Z, then partial-correlate the ranks -- not
     rank only X/Y while leaving Z on its raw scale (which gives a materially
     different number whenever Z isn't already rank-equivalent to raw, e.g.
@@ -78,8 +78,8 @@ def test_partialspearman_ranks_z_too(rng):
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
                  n_proc=1, verbose=False)
     nsp.fit()
-    nsp.colocalize(method="partialspearman", verbose=False)
-    got_z = nsp.get_colocalizations(method="partialspearman").iloc[0, 0]
+    nsp.colocalize(method="spearman", verbose=False)
+    got_z = nsp.get_colocalizations(method="spearman").iloc[0, 0]
     got_rho = np.tanh(got_z)  # colocalize() stores the Fisher-z-transformed rho by default
 
     rx, ry, rz = rankdata(x), rankdata(y), rankdata(z)
@@ -156,8 +156,8 @@ def test_permute_spearman_nulls_match_scipy_on_null_maps(synthetic_nispace, maps
 def test_rerank_off_when_z_regressed(rng):
     """Residuals are not ranks: with Z regression the closure must not re-rank."""
     nsp, _, _ = _nan_mismatch_nispace(rng)
-    nsp.colocalize(method="partialspearman", verbose=False)
-    assert nsp._coloc_kwargs_by_method["partialspearman"]["rerank"] is False
+    nsp.colocalize(method="spearman", verbose=False)
+    assert nsp._coloc_kwargs_by_method["spearman"]["rerank"] is False
     nsp.colocalize(method="pearson", verbose=False)
     assert nsp._coloc_kwargs_by_method["pearson"]["rerank"] is False
 
@@ -266,3 +266,68 @@ def test_xsea_weighted_aggregation_handles_scalar_float_stats(rng):
     assert "r2" in out
     assert np.ndim(out["r2"]) >= 1  # aggregated to one value per set (1 set here)
     assert np.isfinite(out["r2"][0])
+
+
+# ── removed partial method names (0.1.0) ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("method", ["partialpearson", "partialspearman"])
+def test_partial_method_names_raise_with_replacement(rng, method):
+    n = 30
+    cols = [f"p{i}" for i in range(n)]
+    nsp = NiSpace(x=pd.DataFrame(rng.normal(size=(2, n)), columns=cols),
+                  y=pd.DataFrame(rng.normal(size=(1, n)), columns=cols),
+                  z=pd.DataFrame(rng.normal(size=(1, n)), columns=cols),
+                  parcellation=None, standardize=False, verbose=False).fit()
+    base = method.replace("partial", "")
+    with pytest.raises(ValueError, match=f"removed in NiSpace 0.1.0.*'{base}'"):
+        nsp.colocalize(method)
+    with pytest.raises(ValueError, match="not defined"):
+        nsp.colocalize("kendall")
+
+
+def test_workflow_partial_method_name_raises(rng):
+    import nispace
+    n = 30
+    cols = [f"p{i}" for i in range(n)]
+    with pytest.raises(ValueError, match="removed in NiSpace 0.1.0"):
+        nispace.colocalization(y=pd.DataFrame(rng.normal(size=(1, n)), columns=cols),
+                               x=pd.DataFrame(rng.normal(size=(2, n)), columns=cols),
+                               parcellation=None, colocalization_method="partialspearman",
+                               n_perm=0, plot=False, verbose=False)
+
+
+def test_regress_z_sides_and_invalid_value(rng):
+    """regress_z="x"/"y" regress Z from one side (semi-partial); invalid values raise."""
+    from nispace.stats.misc import residuals_nan
+    n = 40
+    cols = [f"p{i}" for i in range(n)]
+    z = rng.normal(size=n)
+    x = 0.8 * z + rng.normal(size=n)
+    y = 0.6 * z + 0.4 * x + rng.normal(size=n)
+    nsp = NiSpace(x=pd.DataFrame([x], index=["x"], columns=cols),
+                  y=pd.DataFrame([y], index=["y"], columns=cols),
+                  z=pd.DataFrame([z], index=["z"], columns=cols),
+                  parcellation=None, standardize=False, verbose=False).fit()
+    rx, ry = residuals_nan(x=z, y=x), residuals_nan(x=z, y=y)
+    for rz, (a, b) in {"x": (rx, y), "y": (x, ry), "xy": (rx, ry), True: (rx, ry),
+                       False: (x, y)}.items():
+        got = nsp.colocalize("pearson", regress_z=rz, r_to_z=False, store=False).iloc[0, 0]
+        assert got == pytest.approx(np.corrcoef(a, b)[0, 1], abs=1e-5), rz
+    with pytest.raises(ValueError, match="regress_z must be"):
+        nsp.colocalize("pearson", regress_z="z")
+
+
+def test_clean_y_replace_false_keeps_y_regression(rng):
+    """clean_y(replace=False) leaves the stored Y untouched, so colocalize() must still regress
+    Z from Y."""
+    n = 40
+    cols = [f"p{i}" for i in range(n)]
+    z = rng.normal(size=n)
+    nsp = NiSpace(x=pd.DataFrame([rng.normal(size=n)], columns=cols),
+                  y=pd.DataFrame([0.7 * z + rng.normal(size=n)], columns=cols),
+                  z=pd.DataFrame([z], columns=cols),
+                  parcellation=None, standardize=False, verbose=False).fit()
+    nsp.clean_y(how="within", covariates_within="z", replace=False, verbose=False)
+    assert not hasattr(nsp, "_clean_y_z")
+    nsp.colocalize("pearson", verbose=False)
+    assert nsp._coloc_kwargs_by_method["pearson"]["regress_z"] == "xy"

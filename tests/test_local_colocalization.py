@@ -473,8 +473,8 @@ def test_null_sets_permutation_rejected(rng):
 
 
 # ---------------------------------------------------------------------------
-# Extended null support: fast path (pearson/spearman/partialpearson/
-# partialspearman) and slow path (mi/slr/mlr/dominance/pls/pcr), NaN handling,
+# Extended null support: fast path (pearson/spearman,
+# with or without Z) and slow path (mi/slr/mlr/dominance/pls/pcr), NaN handling,
 # Z-regression -- added when null support was extended beyond pearson/spearman.
 # ---------------------------------------------------------------------------
 
@@ -562,7 +562,7 @@ def test_fast_path_null_handles_nan(rng, method):
         assert ((out["p"][x_lab].to_numpy() >= 0) & (out["p"][x_lab].to_numpy() <= 1)).all()
 
 
-@pytest.mark.parametrize("method", ["partialpearson", "partialspearman"])
+@pytest.mark.parametrize("method", ["pearson", "spearman"])
 def test_fast_path_null_partial_methods_with_z(rng, method):
     n_parcels = 40
     dist_mat = _index_dist_mat(n_parcels)
@@ -641,7 +641,7 @@ def test_null_false_still_works_for_every_supported_method(rng):
     every method except lasso/ridge/elasticnet."""
     n_parcels = 30
     dist_mat = _index_dist_mat(n_parcels)
-    for method in ["pearson", "spearman", "partialpearson", "partialspearman",
+    for method in ["pearson", "spearman",
                   "mi", "slr", "mlr", "dominance", "pls", "pcr"]:
         nsp = _make_nsp(rng, n_parcels=n_parcels, n_x=2, with_z=True)
         nsp.colocalize(method=method, verbose=False)
@@ -657,14 +657,14 @@ def test_null_false_still_works_for_every_supported_method(rng):
 
 # ---------------------------------------------------------------------------
 # Gaussian-kernel searchlight (fwhm_mm): restricted forever to pearson/
-# spearman/partialpearson/partialspearman -- no window, every seed weights
+# spearman (with or without Z) -- no window, every seed weights
 # ALL parcels by exp(-d**2/(2*sigma**2)); ground-truth invariant here is a
 # very wide fwhm_mm (weights -> ~uniform over the whole map) reproducing
 # plain colocalize()'s whole-brain result exactly, the kernel-mode analogue
 # of the k=n_parcels invariant used for the k/radius modes above.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("method", ["pearson", "spearman", "partialpearson", "partialspearman"])
+@pytest.mark.parametrize("method", ["pearson", "spearman"])
 def test_gaussian_wide_fwhm_matches_plain_colocalize(rng, method):
     n_parcels = 30
     dist_mat = _index_dist_mat(n_parcels)
@@ -764,7 +764,7 @@ def test_gaussian_null_with_regress_z(rng):
     n_parcels = 30
     dist_mat = _index_dist_mat(n_parcels)
     nsp = _make_nsp(rng, n_parcels=n_parcels, n_x=2, with_z=True)
-    nsp.colocalize(method="partialspearman", verbose=False)
+    nsp.colocalize(method="spearman", verbose=False)
     nsp.permute(what="maps", n_perm=80, maps_method="random", seed=0, verbose=False)
     out = diagnostics.local_colocalization(nsp, fwhm_mm=20.0, dist_mat=dist_mat, null=True,
                                            verbose=False)

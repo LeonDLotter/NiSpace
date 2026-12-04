@@ -23,6 +23,7 @@ from .core.transform_y import (_dummy_code_groups, _num_code_subjects, _get_tran
                                _group_levels, _resolve_group_labels, _parse_transform_formula,
                                _describe_transform, _normalize_formula)
 from .core.colocalize import (_get_colocalize_fun, _sort_colocs, _get_coloc_stats, _rank_regress,
+                              _check_coloc_method,
                               _xsea_aggregate, _check_predictor_count, _DOMINANCE_MAX_PREDICTORS_DEFAULT)
 from .core.correlate_within_region import correlate_within_region_core, _CWR_METHODS
 from .core.permute import (_get_null_maps, _get_exact_p_values, _get_correct_mc_method,
@@ -40,7 +41,7 @@ from .core.plot import (_plot_categorical, _plot_correlation, _plot_correlation_
 from .core.constants import _COLOC_METHODS, _SPACE_DEFAULT_VOL, _COLOC_METHODS_UNIVARIATE
 from .datasets import fetch_parcellation, _check_parcellation
 from .nulls import get_distance_matrix, _SPIN_METHODS, _DISTMAT_FREE_METHODS, _parse_null_method
-from .stats.coloc import beta, elasticnet, lasso, mlr, partialpearson, pearson, rank2d, ridge
+from .stats.coloc import beta, elasticnet, lasso, mlr, pearson, rank2d, ridge
 from .stats.misc import (mc_correction, residuals_nan, zscore_df, permute_groups,
                           compute_meff, meff_sidak_correction,
                           maxT_correction, step_maxT_correction,
@@ -51,8 +52,8 @@ from .stats.misc import (mc_correction, residuals_nan, zscore_df, permute_groups
 from .stats.effectsize import rzscore_nan, zscore_nan
 from .stats.pasta import pasta_p, _parse_hemi as _parse_pasta_hemi
 from .cv import _get_dist_dep_splits, _get_rand_splits
-from .plotting import nice_stats_labels, brainplot, _p_label
-from .utils.utils import (set_log, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
+from .plotting import nice_stats_labels, brainplot, _p_label, _z_regression_label
+from .utils.utils import (set_log, _resolve_renamed, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
                           hemi_from_labels,
                           mean_by_set_df, get_column_names, lower, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
@@ -430,11 +431,10 @@ class NiSpace:
             concatenate the :func:`~nispace.datasets.fetch_axes` table with your parcellated
             maps and pass the result. Default is None.
             When Z is provided and :meth:`colocalize` is called with its default
-            ``regress_z=True``, Z is regressed from X and Y before computing the correlation —
-            making ``colocalize("spearman")`` operationally equivalent to
-            ``colocalize("partialspearman")``. The ``partial*`` method names are self-documenting
-            aliases that additionally raise an error if Z is missing. Pass ``regress_z=False`` to
-            :meth:`colocalize` to suppress regression even when Z is set.
+            ``regress_z=True``, Z is regressed from X and Y before computing the colocalization
+            (for ``"pearson"``/``"spearman"``: a partial correlation). Plots mark the Z
+            regression. Pass ``regress_z=False`` to :meth:`colocalize` to suppress regression
+            even when Z is set.
         x_labels : sequence of str, optional
             Labels for the x data. Default is None. If None and x is DataFrame or Series, the 
             labels are taken from x's index (DataFrame) or name (Series).
@@ -1207,7 +1207,7 @@ class NiSpace:
             typically group/subject design columns that should not be regressed
             away. Only relevant with ``"between"``. Encoded as
             ``covariates_between``: name the columns ``"groups"`` and, for
-            paired designs, ``"subjects"`` so that numeric codes are one-hot
+            dependent designs (repeated measures), ``"subjects"`` so that numeric codes are one-hot
             encoded (one column per subject models within-subject effects).
         within_y_specific : bool, default False
             If True, ``covariates_within`` supplies one covariate map per Y row
@@ -1270,7 +1270,7 @@ class NiSpace:
                 dtype=self._dtype,
                 verbose=verbose,
             )
-            if used_z:
+            if used_z and replace:  # the stored Y no longer contains Z (colocalize() skips Y)
                 self._clean_y_z = True
 
         # between: regression across subjects
@@ -1346,12 +1346,12 @@ class NiSpace:
             * ``y`` -- identity (no-op passthrough)
             * ``mean(y)``, ``median(y)``, ``std(y)``, ``var(y)`` -- summary
               statistic across rows, per parcel
-            * ``elemdiff(a,b)`` / ``a-b`` -- elementwise ``a - b`` (paired,
+            * ``elemdiff(a,b)`` / ``a-b`` -- elementwise ``a - b`` (dependent,
               requires ``subjects``)
             * ``meandiff(a,b)`` / ``mean(a)-mean(b)`` -- difference of means
             * ``center(a,b)`` / ``a-mean(b)`` -- ``a`` centered on ``b``'s mean
             * ``cohen(a,b)`` -- Cohen's d, independent groups
-            * ``pairedcohen(a,b)`` -- Cohen's d, paired/dependent groups
+            * ``pairedcohen(a,b)`` -- paired Cohen's d (d_z), dependent groups
               (requires ``subjects``)
             * ``hedges(a,b)`` -- Hedges' g (bias-corrected Cohen's d)
             * ``zscore(a)`` / ``zscore(a,b)`` -- z-score of ``a`` against itself
@@ -1359,9 +1359,9 @@ class NiSpace:
             * ``rzscore(a)`` / ``rzscore(a,b)`` -- robust (median/MAD) z-score;
               warns if the reference group has few observations (n<20/n<30)
             * ``prc(a,b)`` -- percent change of ``a`` relative to ``b``,
-              ``(a-b)/b*100`` (paired, requires ``subjects``; e.g.
+              ``(a-b)/b*100`` (dependent, requires ``subjects``; e.g.
               ``prc(followup,baseline)``)
-            * ``logfc(a,b)`` -- log fold-change, ``log(a/b)`` per subject (paired,
+            * ``logfc(a,b)`` -- log fold-change, ``log(a/b)`` per subject (dependent,
               requires ``subjects``; auto-shifted to stay defined for data that can be
               negative, e.g. already z-scored/residualized)
             * ``centile(a)`` / ``centile(a,b)`` -- percentile rank of ``a``
@@ -1373,7 +1373,7 @@ class NiSpace:
             regressed out (:meth:`clean_y`): the ratios then have no clear meaning;
             ``meandiff``/``elemdiff``/``pairedcohen`` do not need a ratio scale.
 
-            Note: ``"pairedhedges(a,b)"`` (paired/bias-corrected analogue of
+            Note: ``"pairedhedges(a,b)"`` (dependent/bias-corrected analogue of
             ``"hedges(a,b)"``) is not implemented -- calling it raises
             ``ValueError``.
         groups : array-like, optional
@@ -1383,9 +1383,9 @@ class NiSpace:
             warning.
         subjects : array-like, optional
             Subject/pair identifiers, one per Y row, used to match rows across
-            groups ``a``/``b`` for paired formulas (``elemdiff``, ``pairedcohen``,
-            ``prc``). Each ID must appear exactly once per group. If omitted for a
-            paired formula, matched row order within each group is assumed
+            groups ``a``/``b`` for dependent formulas (``elemdiff``, ``pairedcohen``,
+            ``prc``, ``logfc``). Each ID must appear exactly once per group. If omitted for a
+            dependent formula, matched row order within each group is assumed
             (with a warning).
         Y : DataFrame, optional
             Data to transform. Defaults to the object's own Y data (``self._Y``);
@@ -1502,8 +1502,9 @@ class NiSpace:
                     f"direction explicitly, e.g. '{example}'."
                 )
         # get formula interpreter to evaluate string formulas and output dataframes
-        apply_transform, paired = _get_transform_fun(transform_ab, return_df=True, return_paired=True,
-                                                     dtype=self._dtype, ignore_nan_warnings=True)
+        apply_transform, dependent = _get_transform_fun(transform_ab, return_df=True,
+                                                        return_dependent=True, dtype=self._dtype,
+                                                        ignore_nan_warnings=True)
         # small-sample warnings for reference-group-normed transforms
         if any(t in transform_ab for t in ("rzscore", "rzscores", "centile", "centiles")):
             # reference = last formula argument: b in zscore(a,b), a in zscore(b,a) and zscore(a)
@@ -1543,10 +1544,10 @@ class NiSpace:
                 lgr.warning(f"'{transform}' computes ratios, which need data on a positive ratio "
                             f"scale, but {'; '.join(reasons)}. The ratios have no clear meaning "
                             "here; consider 'meandiff', 'elemdiff' or 'pairedcohen'.")
-        # paired comparison but no subjects vector
-        if paired and subjects is None:
-            lgr.warning("The transform performs a paired comparison but argument 'subjects' was not "
-                        "provided! Will assume that subjects order is equal in both sessions. To ensure "
+        # dependent comparison but no subjects vector
+        if dependent and subjects is None:
+            lgr.warning("The transform compares dependent groups (e.g. sessions) but argument "
+                        "'subjects' was not provided! Will assume that subjects order is equal in both sessions. To ensure "
                         "results validity, provide a 'subjects' vector.")
             subjects_nonan_num = np.zeros_like(groups_nonan_dummy)
             for g in [0, 1]:
@@ -1571,7 +1572,7 @@ class NiSpace:
             if subjects is not None:
                 self._subjects = subjects
             if subjects_nonan_num is not None:
-                # also the subject order assumed above for a paired transform without subjects
+                # also the subject order assumed above for a dependent transform without subjects
                 self._subjects_no_nan = subjects_nonan_num
             # save transformed y, and the design it came from (group nulls and
             # compare_within_region() use the groups of each transform, and check that Y did
@@ -1585,7 +1586,7 @@ class NiSpace:
                 "groups_nan_idc": groups_nanidc,
                 "groups_levels": groups_levels,
                 "subjects_no_nan": subjects_nonan_num,
-                "paired": paired,
+                "dependent": dependent,
                 "y_hash": _hash_arrays(np.asarray(_Y, dtype=self._dtype)),
             }
             self._set_last(Y_transform=transform)
@@ -1697,14 +1698,19 @@ class NiSpace:
             * ``"spearman"`` -- Pearson correlation on ranks. Parcels missing
               (NaN) in either map are dropped and the remaining parcels are
               re-ranked, as in ``scipy.stats.spearmanr(..., nan_policy="omit")``.
-            * ``"partialpearson"`` -- Pearson with Z regressed out
-            * ``"partialspearman"`` -- Spearman with Z regressed out (Z is also
-              ranked, a "standard" partial-Spearman). With NaNs, each map is
-              ranked and residualized on its own non-missing parcels, not on the
-              parcels shared by X, Y and Z, so results can differ slightly from a
-              complete-case partial Spearman (e.g. ``pingouin.partial_corr``).
-              The same applies to ``"spearman"`` with Z regression
-              (``regress_z``).
+
+            With Z (``NiSpace(z=...)``) and ``regress_z``, ``"pearson"`` and
+            ``"spearman"`` give partial (Z regressed from X and Y) or
+            semi-partial (from one side) correlations. For ``"spearman"``, Z is
+            ranked too (standard partial Spearman). With NaNs, each map is
+            ranked and residualized on its own non-missing parcels, not on the
+            parcels shared by X, Y and Z, so results can differ slightly from a
+            complete-case partial Spearman (e.g. ``pingouin.partial_corr``).
+            The method names ``"partialpearson"``/``"partialspearman"`` were
+            removed in 0.1.0 (Z regression does not depend on the name).
+
+            Further methods:
+
             * ``"mi"`` -- mutual information
             * ``"slr"`` -- simple linear regression (one X predictor at a time)
             * ``"mlr"`` -- multiple linear regression (all X maps as joint
@@ -1777,18 +1783,19 @@ class NiSpace:
             info message). If an explicit non-``None``, non-weighted method is
             given while X does have a ``"weight"`` level, a warning notes the
             available weights are unused.
-        regress_z : bool, default True
+        regress_z : bool or {"xy", "x", "y"}, default True
             Regress Z out of X and/or Y before colocalizing (requires Z to have
-            been provided at :meth:`fit`; a no-op otherwise). Forced on for
-            ``partial*`` methods. Defaults to the last value used. A map fully
-            explained by Z becomes constant (its residuals would be rounding
-            noise), so its correlations are NaN.
+            been provided at :meth:`fit`; a no-op otherwise). ``True`` means
+            ``"xy"``; ``"x"``/``"y"`` regress Z from one side only. If
+            :meth:`clean_y` already regressed Z from Y, only X is regressed.
+            Defaults to the last value used. A map fully explained by Z
+            becomes constant (its residuals would be rounding noise), so its
+            correlations are NaN.
         zy_matched : bool, default False
             Treat Z as having one map per Y row (rather than a single/shared Z
             used for every Y row) -- e.g. per-subject nuisance maps matched to
-            per-subject Y maps. Incompatible with ``partial*`` methods (falls
-            back to the corresponding non-partial method with a warning).
-            Defaults to the last value used.
+            per-subject Y maps. Z is then regressed from Y only (semi-partial
+            correlation). Defaults to the last value used.
         X, Y, Z : array-like or DataFrame, optional
             Explicit data overriding the object's own fitted X/Y/Z (or the
             resolved ``X_reduction``/``Y_transform``). Rarely needed.
@@ -1827,7 +1834,7 @@ class NiSpace:
                 auto-run (see above); unused otherwise.
             ``rank`` : bool, optional
                 Rank-transform X (and Y) before colocalizing. Forced True for
-                ``"spearman"``/``"partialspearman"``; otherwise defaults to
+                ``"spearman"``; otherwise defaults to
                 False. Deliberately *not* resolved from a prior call's setting
                 (unlike the parameters above), since inheriting it across a
                 ``method`` change would silently mislabel results.
@@ -1850,8 +1857,7 @@ class NiSpace:
             X labels (or set names, if ``xsea``) as columns, Y labels as rows.
             A dict of ``{stat: DataFrame}`` is returned when the method produces
             more than one statistic (e.g. ``"mlr"``) or when ``force_dict=True``.
-            For ``method in {"pearson", "spearman", "partialpearson",
-            "partialspearman"}``, the ``"rho"`` stat is Fisher-z-transformed
+            For ``method in {"pearson", "spearman"}``, the ``"rho"`` stat is Fisher-z-transformed
             (``numpy.arctanh``) by default (``r_to_z=True`` in ``**kwargs``) --
             it is *not* a raw, bounded [-1, 1] correlation coefficient unless
             ``r_to_z=False`` was passed. The key/column is always named
@@ -1896,6 +1902,7 @@ class NiSpace:
             lgr.critical_raise(f"No colocalization method defined! Supported:\n{coloc_methods}",
                                ValueError)
         else:
+            _check_coloc_method(method)
             lgr.info(f"Running '{method}' colocalization" + \
                      (f" on '{X_reduction}'-reduced X data" if X_reduction else "") + \
                      (f" with '{Y_transform}' transform" if Y_transform else "") + ".")
@@ -1904,7 +1911,7 @@ class NiSpace:
         if "spearman" in method:
             rank = True
 
-        if self._binary_y and method in {"spearman", "partialspearman"}:
+        if self._binary_y and method == "spearman":
             lgr.warning(
                 f"binary_y=True: Ranked colocalization method '{method}' is not recommended "
                 "for binary Y data. Parcellated binary maps have many tied zeros; rank "
@@ -1997,33 +2004,19 @@ class NiSpace:
         if Z is None:
             Z = self._Z
         # if regress_z is True, we regress Z from X and Y, if None or False, we don't regress Z
-        if Z is None or regress_z is None or regress_z == False:
+        if Z is None or not regress_z:
             regress_z = ""
-        if regress_z == True:
+        elif isinstance(regress_z, (bool, np.bool_)):
             regress_z = "xy"
-        # partialspearman and partialpearson entail full Z regression
-        if regress_z and "partial" in method:
-            if Z is None:
-                lgr.error(f"Provide Z data for method '{method}'! Using method "
-                          f"'{method.replace('partial', '')}' instead.") 
-                method = method.replace("partial", "")
-                regress_z = ""
-            elif hasattr(self, "_clean_y_z"):
-                lgr.warning("It seems, Z-from-Y-regression was performed before. Will add X-from-Z-regression.")
-                regress_z = "x"
-            else:
-                regress_z = "xy"
+        if not isinstance(regress_z, str) or set(regress_z) - {"x", "y"}:
+            lgr.critical_raise(f"regress_z must be True, False, 'xy', 'x' or 'y', got "
+                               f"{regress_z!r}.", ValueError)
         # if zy_matched is True, we regress each Z from each Y, we cannot regress from X in that case
         if regress_z and zy_matched:
             if Z.shape[0] != Y_arr.shape[0]:
                 lgr.error(f"Number of Z maps ({Z.shape[0]}) must equal number of Y maps " + \
                           f"({Y_arr.shape[0]}) if 'zy_matched' is True! Will not perform Z regression.")
                 zy_matched, regress_z = False, ""
-            elif "partial" in method:
-                lgr.warning(f"Method '{method}' is not compatible with matched Z->Y regression. "
-                            f"Will perfom semi-partial '{method.replace('partial', '')}' correlation.")
-                method = method.replace("partial", "")
-                regress_z = "y"
             else:
                 regress_z = "y"
         # if regression was performed in .clean_y(), we avoid to touch y again
@@ -2174,7 +2167,7 @@ class NiSpace:
             # save per-method settings (needed by diagnostics.regional_influence(), which --
             # unlike permute() -- can't rely solely on the closure since it does its own math
             # rather than calling _y_colocalize). rank/regress_z/zy_matched are the fully
-            # *resolved* values (post the partial-method-fallback/zy_matched-mismatch
+            # *resolved* values (post the clean_y/zy_matched/zy_matched-mismatch
             # branches above) -- diagnostics.regional_influence() reads them back verbatim
             # rather than re-deriving them, since re-deriving independently is exactly what
             # caused the rank staleness bug fixed above.
@@ -2697,7 +2690,7 @@ class NiSpace:
         colocalization.
 
         The statistic is the Y transform (see :meth:`transform_y`), e.g. Hedges' g for
-        ``"hedges(patient,control)"`` or the paired Cohen's d for
+        ``"hedges(patient,control)"`` or the paired Cohen's d (dependent groups) for
         ``"pairedcohen(post,pre)"``. Transforms that give one map per subject (e.g.
         ``"zscore(patient,control)"``, ``"centile(a,b)"``, ``"elemdiff(post,pre)"``,
         ``"prc(post,pre)"``) are averaged across subjects: the mean z-score of the patients
@@ -2706,11 +2699,11 @@ class NiSpace:
 
         **Null model.** The p-values come from the group-permutation null maps that
         :meth:`permute` with ``what="groups"`` also uses: the transform is recomputed
-        after shuffling group labels (unpaired) or swapping sessions within subjects
-        (paired). Both methods share one cache, so after
+        after shuffling group labels (independent groups) or swapping sessions within
+        subjects (dependent groups). Both methods share one cache, so after
         ``permute(what="groups")`` -- or a :func:`~nispace.workflows.group_colocalization`
         run -- no new permutations are needed, and vice versa. Without covariates this is the
-        classical two-sample (or paired) permutation test; with Hedges' g or Cohen's d it
+        classical two-sample (or paired-samples) permutation test; with Hedges' g or Cohen's d it
         gives the same per-parcel p-values as a permutation test on Student's t.
 
         **Covariates.** If between-subject covariates were regressed out with
@@ -2719,7 +2712,7 @@ class NiSpace:
         model are permuted, the fitted values added back, the covariate regression repeated
         and the transform recomputed with the original labels. Shuffling labels on the
         cleaned data instead gives too small p-values whenever the covariates are associated
-        with group. In paired designs, covariates that are constant within subjects (e.g.
+        with group. In dependent designs, covariates that are constant within subjects (e.g.
         sex, baseline age) drop out of the comparison; covariates that change between
         sessions (e.g. head motion) are accounted for. Data harmonized before NiSpace (e.g.
         with ComBat) is treated as given: if site is associated with group, pass the site as
@@ -2760,7 +2753,7 @@ class NiSpace:
         verbose : bool, optional
             Print progress messages. Defaults to the value set at init.
         **kwargs
-            ``groups_paired`` and ``groups_strategy``, as in :meth:`permute`. With
+            ``groups_dependent`` and ``groups_strategy``, as in :meth:`permute`. With
             covariates, only ``groups_strategy="shuffle"`` is supported.
 
         Returns
@@ -2996,8 +2989,8 @@ class NiSpace:
             What to permute. One or more of:
             ``"maps"`` — spatially constrained null maps for X and/or Y brain maps;
             ``"groups"`` — Y group labels (requires ``Y_transform``); :cite:`dukart2021`.
-            The transform is recomputed after shuffling labels (unpaired) or swapping
-            sessions within subjects (paired). If between-subject covariates were regressed
+            The transform is recomputed after shuffling labels (independent groups) or
+            swapping sessions within subjects (dependent groups). If between-subject covariates were regressed
             out with :meth:`clean_y`, the Freedman-Lane procedure is used instead
             :cite:`freedman1983,winkler2014`: residuals of the covariates-only model are
             permuted and the covariate regression is repeated for every permutation, so
@@ -3051,7 +3044,7 @@ class NiSpace:
             covariances give Dutilleul's effective sample size N_eff
             :cite:`dutilleul1993`, and the correlation is tested with N_eff - 2 degrees
             of freedom. Only for ``what="maps"`` with ``"pearson"`` or ``"spearman"``
-            colocalizations (no partial or multivariate methods, XSEA, or
+            colocalizations (no Z regression, multivariate methods, XSEA, or
             ``binary_y``); one p-value per Y × X pair. ``n_perm``, ``maps_which``,
             ``pooled_p`` and ``memmap_path`` have no effect; results are stored under
             the requested ``maps_which``. Null-distribution-based corrections
@@ -3090,8 +3083,7 @@ class NiSpace:
             ``(n_maps, n_perm, n_parcels)`` null-map cube at once. Only applies
             when the permuted side is consumed row-independently by ``method``
             -- always true for the Y side, and true for the X side only for
-            univariate methods (``pearson``/``spearman``/``partialpearson``/
-            ``partialspearman``/``mi``/``slr``). Multivariate X (``mlr``/
+            univariate methods (``pearson``/``spearman``/``mi``/``slr``). Multivariate X (``mlr``/
             ``dominance``/``pls``/``pcr``/``lasso``/``ridge``/``elasticnet``)
             cannot be map-batched (all X rows are fit jointly per permutation)
             and always uses the normal path regardless of this setting.
@@ -3141,8 +3133,7 @@ class NiSpace:
             For ``what="pairs"``, within-pair coupling is always aggregated
             across pairs; ``"mean"`` and ``"median"`` are both valid and control
             the aggregation function; ``False`` falls back to ``"mean"``.
-            For a correlation-based ``method`` (``"pearson"``/``"spearman"``/
-            ``"partialpearson"``/``"partialspearman"``), this pooling always
+            For a correlation-based ``method`` (``"pearson"``/``"spearman"``), this pooling always
             averages/medians the ``"rho"`` values on the Fisher-z scale --
             never raw, bounded correlation coefficients -- regardless of
             whether :meth:`colocalize`'s own ``r_to_z`` was ``True`` (the
@@ -3206,10 +3197,13 @@ class NiSpace:
             Use centroids for CV distance matrix. Default False.
         distmat_parc_resample : int
             Resampling voxel size for CV distance matrix. Default 2.
-        groups_paired : bool or "auto"
+        groups_dependent : bool or "auto"
             ``groups_*`` kwargs → group-label permutation (:func:`permute_groups`).
-            Paired permutation (requires subjects vector). ``"auto"`` infers
-            pairing from the Y transform. Default ``"auto"``.
+            Dependent groups (e.g. sessions of the same subjects): labels are swapped
+            within subjects (requires the ``subjects`` passed to :meth:`transform_y`).
+            ``"auto"`` infers it from the Y transform (e.g. ``pairedcohen``, ``elemdiff``).
+            Default ``"auto"``. Renamed from ``groups_paired`` in 0.1.0 (the old name
+            still works, with a warning, until 0.2.0).
         groups_strategy : str
             Permutation strategy: ``"shuffle"`` (default), ``"proportional"``, or ``"draw"``.
             Remaining kwargs (no prefix) are forwarded to :meth:`colocalize`.
@@ -3332,7 +3326,7 @@ class NiSpace:
             if method not in ("pearson", "spearman"):
                 lgr.critical_raise(
                     f"maps_method='pasta' supports the 'pearson' and 'spearman' colocalization "
-                    f"methods, not '{method}'. PaSTA tests a bivariate correlation; partial and "
+                    f"methods, not '{method}'. PaSTA tests a bivariate correlation; "
                     "multivariate methods need null maps.", ValueError)
             if xsea:
                 lgr.critical_raise(
@@ -3413,10 +3407,7 @@ class NiSpace:
                     maps_kwargs["null_method"] = "moran"
                     lgr.info("No parcellation set; defaulting null method to 'moran'.")
         # groups permutation
-        groups_kwargs = {
-            "paired": "auto",
-            "strategy": "shuffle",
-        }
+        groups_kwargs = {}  # defaults and validation: _get_group_nulls()
         for k in [k for k in kwargs.keys() if k.startswith("groups_")]:
             groups_kwargs[k.removeprefix("groups_")] = kwargs.pop(k)
         # memmap: map nulls get _X/_Y per side below; group nulls next to map nulls get _groups
@@ -3443,7 +3434,7 @@ class NiSpace:
             lgr.warning(f"'{method}' colocalization was not run before. Running now.")
             self.colocalize(method, X_reduction, Y_transform, **coloc_kwargs)
             # colocalize() resolves rank/regress_z/zy_matched through its own conditional
-            # logic (partial methods, zy_matched, clean_y interactions, etc.).  Refresh
+            # logic (Z regression, zy_matched, clean_y interactions, etc.).  Refresh
             # local variables so the null-map pre-ranking/regression block below uses
             # exactly the same settings as the observed colocalization just computed.
             rank       = self._last_settings["rank"]
@@ -3495,7 +3486,7 @@ class NiSpace:
             )
         _colocs_obs = {stat: np.array(df, dtype=dtype) for stat, df in _colocs_obs.items()}
 
-        # whether the stored "rho" (pearson/spearman/partial*) is already Fisher-z (the
+        # whether the stored "rho" (pearson/spearman) is already Fisher-z (the
         # colocalize() call's own r_to_z, default True) -- needed below wherever "rho" gets
         # pooled (mean/median) across Y maps or pairs: averaging *raw* bounded correlation
         # coefficients is never valid, so pooling always forces the Fisher-z scale for
@@ -5168,7 +5159,30 @@ class NiSpace:
 
     # PLOT ====================================================================================
 
-    _CORRELATION_PLOT_METHODS = ("spearman", "pearson", "partialspearman", "partialpearson")
+    _CORRELATION_PLOT_METHODS = ("spearman", "pearson")
+
+    def _z_regression(self, method):
+        """Z regression behind the `method` colocalizations, as colocalize() resolved it (its
+        defaults if `method` was not run yet): dict with regress_x, regress_y (by colocalize()),
+        y_cleaned (Z regressed from the stored Y by clean_y()), zy_matched, z_names."""
+        clean_y_z = bool(getattr(self, "_clean_y_z", False))
+        ckw = self._coloc_kwargs_by_method.get(method)
+        if ckw is not None:
+            rz, zy_matched = ckw.get("regress_z") or "", bool(ckw.get("zy_matched"))
+        else:
+            rz, zy_matched = ("xy" if self._Z is not None else ""), False
+            if clean_y_z:
+                rz = rz.replace("y", "")
+        z_names = [] if self._Z is None else \
+            [str(i[-1] if isinstance(i, tuple) else i) for i in self._Z.index]
+        return dict(regress_x="x" in rz, regress_y="y" in rz, y_cleaned=clean_y_z,
+                    zy_matched=zy_matched, z_names=z_names)
+
+    def _z_title_line(self, method):
+        """Auto-title line for the Z regression behind `method`, or None."""
+        zr = self._z_regression(method)
+        return _z_regression_label(zr["regress_x"], zr["regress_y"] or zr["y_cleaned"],
+                                   zr["zy_matched"], zr["z_names"])
 
     def _plot_correlation(self, method, X_reduction, Y_transform, Y_maps, X_maps, permute_what,
                           mc_method, annot_p, title, fig, ax, figsize, show, plot_kwargs,
@@ -5190,7 +5204,10 @@ class NiSpace:
         _, X_reduction, Y_transform, _, permute_what = self._get_last(
             method=method, X_reduction=X_reduction, Y_transform=Y_transform, xsea=None,
             perm=permute_what)
-        spearman, partial = "spearman" in method, method.startswith("partial")
+        spearman = "spearman" in method
+        # Z regression as in the stored colocalizations: residuals on the regressed side(s)
+        zr = self._z_regression(method)
+        reg_x, reg_y = zr["regress_x"], zr["regress_y"]
 
         with _quiet():
             X = self.get_x(X_reduction=X_reduction)
@@ -5228,11 +5245,7 @@ class NiSpace:
         Y_arr = np.asarray(Y.iloc[y_pos], dtype=float)
         X_arr = np.asarray(X_sel, dtype=float)
 
-        Z_arr = None
-        if partial:
-            if self._Z is None:
-                lgr.critical_raise(f"Method '{method}' needs Z (NiSpace(z=...)).", ValueError)
-            Z_arr = np.asarray(self._Z, dtype=float)
+        Z_arr = np.asarray(self._Z, dtype=float) if (reg_x or reg_y) else None
 
         def _rank(v, keep):
             out = np.full(v.shape, np.nan)
@@ -5246,9 +5259,9 @@ class NiSpace:
             out[keep] = v[keep] - D @ beta
             return out
 
-        # plotted values: the data as they are (default), ranks (`ranks`), or residuals (partial
-        # methods); `standardize` z-scores each row's plotted values, so a fitted line's slope is
-        # the correlation of what is shown
+        # plotted values: the data as they are (default), ranks (`ranks`), or residuals (sides
+        # with Z regressed); `standardize` z-scores each row's plotted values, so a fitted line's
+        # slope is the correlation of what is shown
         ranks = bool(plot_kwargs.pop("ranks", False))
         standardize = bool(plot_kwargs.pop("standardize", False))
 
@@ -5258,27 +5271,38 @@ class NiSpace:
             out[keep] = (v[keep] - v[keep].mean()) / (sd if sd > 0 else 1.0)
             return out
 
-        def _pair(xv, yv):
+        def _pair(xv, yv, Z):
             keep = np.isfinite(xv) & np.isfinite(yv)
-            if Z_arr is not None:
-                keep &= np.isfinite(Z_arr).all(axis=0)
+            if Z is not None:
+                keep &= np.isfinite(Z).all(axis=0)
             xr, yr = (_rank(xv, keep), _rank(yv, keep)) if spearman else (xv, yv)
-            if partial:
-                Zr = np.vstack([_rank(z, keep) for z in Z_arr]) if spearman else Z_arr
-                xr, yr = _resid(xr, Zr, keep), _resid(yr, Zr, keep)
+            if Z is not None:
+                Zr = np.vstack([_rank(z, keep) for z in Z]) if spearman else Z
+                if reg_x:
+                    xr = _resid(xr, Zr, keep)
+                if reg_y:
+                    yr = _resid(yr, Zr, keep)
             r = np.corrcoef(xr[keep], yr[keep])[0, 1]
-            if partial:
-                xd, yd = xr, yr
-            elif ranks:
-                xd, yd = (xr, yr) if spearman else (_rank(xv, keep), _rank(yv, keep))
-            else:
-                xd, yd = xv, yv
+            # shown: residuals where regressed, else ranks (`ranks`) or the data as they are
+            xd = xr if reg_x else ((xr if spearman else _rank(xv, keep)) if ranks else xv)
+            yd = yr if reg_y else ((yr if spearman else _rank(yv, keep)) if ranks else yv)
             if standardize:
                 xd, yd = _z(xd, keep), _z(yd, keep)
             return r, np.where(keep, xd, np.nan), np.where(keep, yd, np.nan)
 
+        def _z_for(i_y):
+            # Z for one Y row: all Z maps, or the row's own Z map with zy_matched
+            if Z_arr is None:
+                return None
+            if zr["zy_matched"]:
+                if len(Z_arr) != len(Y):
+                    lgr.critical_raise(
+                        f"zy_matched: {len(Z_arr)} Z maps but {len(Y)} Y rows.", ValueError)
+                return Z_arr[i_y:i_y + 1]
+            return Z_arr
+
         # (n_x, n_y) correlations and (n_x, n_y, n_parcels) plotted values
-        pairs = [[_pair(xv, yv) for yv in Y_arr] for xv in X_arr]
+        pairs = [[_pair(xv, yv, _z_for(i_y)) for i_y, yv in zip(y_pos, Y_arr)] for xv in X_arr]
         rs = np.array([[p[0] for p in row] for row in pairs])
         xs = np.array([[p[1] for p in row] for row in pairs])
         ys = np.array([[p[2] for p in row] for row in pairs])
@@ -5330,21 +5354,31 @@ class NiSpace:
             lgr.critical_raise(f"color_by must be 'compartment' or None, got {color_by!r}.",
                                ValueError)
 
-        what = "residual" if partial else ("rank" if ranks else None)
-        if standardize:
-            what = f"z-scored {what}" if what else "z-scored"
+        def _what(regressed):
+            w = "residual" if regressed else ("rank" if ranks else None)
+            if standardize:
+                w = f"z-scored {w}" if w else "z-scored"
+            return w
+        # Y counts as residual also when clean_y() regressed Z from it
+        x_what, y_what = _what(reg_x), _what(reg_y or zr["y_cleaned"])
         if lines:
             y_name = "Y"
         else:
             y_name = str(y_row.name[-1] if isinstance(y_row.name, tuple) else y_row.name)
         if Y_transform:
             y_name = nice_stats_labels(Y_transform.split("(")[0])
-        y_axis_label = f"{y_name}" + (f" ({what})" if what else "")
+        y_axis_label = f"{y_name}" + (f" ({y_what})" if y_what else "")
         x_labels = [_clean_map_label(i) for i in X_sel.index]
         if title == "auto":
             title = None if len(x_pos) == 1 else f"{nice_stats_labels(method)} colocalization"
-        stat_label = {"spearman": r"$\rho$", "pearson": "$r$",
-                      "partialspearman": r"partial $\rho$", "partialpearson": "partial $r$"}[method]
+            _z_line = self._z_title_line(method)
+            if title and _z_line:
+                title += f"\n{_z_line}"
+        # partial: Z regressed from both sides, semi-partial: from one
+        n_regressed = int(reg_x) + int(reg_y or zr["y_cleaned"])
+        stat_label = {"spearman": r"$\rho$", "pearson": "$r$"}[method]
+        if n_regressed:
+            stat_label = ("partial " if n_regressed == 2 else "semi-partial ") + stat_label
 
         if lines:
             # line colours: groups= (one label per selected or per Y row), else the groups of
@@ -5388,8 +5422,8 @@ class NiSpace:
             fig_axes = _plot_correlation_lines(
                 x_vals=xs, y_vals=ys, r_values=rs, x_labels=x_labels, stat_label=stat_label,
                 groups=y_groups, row_labels=row_labels,
-                x_axis_label=(f"X map ({what})" if what and len(x_pos) > 1 else
-                              (f"{x_labels[0]} ({what})" if what else None)),
+                x_axis_label=(f"X map ({x_what})" if x_what and len(x_pos) > 1 else
+                              (f"{x_labels[0]} ({x_what})" if x_what else None)),
                 y_axis_label=y_axis_label, title=title, fig=fig, ax=ax, figsize=figsize,
                 ncols=plot_kwargs.pop("ncols", None), points=plot_kwargs.pop("points", False),
                 mean_line=plot_kwargs.pop("mean_line", True), standardized=standardize,
@@ -5401,7 +5435,9 @@ class NiSpace:
         fig_axes = _plot_correlation(
             x_vals=xs[:, 0], y_vals=ys[:, 0], x_labels=x_labels, y_label=y_name,
             r_values=rs[:, 0], stat_label=stat_label, p_values=p_annot,
-            groups=groups, x_axis_label=(f"X map ({what})" if what and len(x_pos) > 1 else None),
+            groups=groups,
+            x_axis_label=(f"X map ({x_what})" if x_what and len(x_pos) > 1 else
+                          (f"{x_labels[0]} ({x_what})" if x_what else None)),
             y_axis_label=y_axis_label, title=title, fig=fig, ax=ax, figsize=figsize,
             ncols=plot_kwargs.pop("ncols", None), line=plot_kwargs.pop("line", True),
             kwargs=plot_kwargs)
@@ -5443,10 +5479,12 @@ class NiSpace:
             ``Y_maps`` if there are several) against each selected X map, one panel per X map,
             with a regression line and the correlation (computed from the plotted data) plus
             the stored permutation p-value (if any) in the corner. Only for the pairwise
-            methods ``spearman``, ``pearson``, ``partialspearman``, ``partialpearson`` (default:
-            the last of these used, else ``"spearman"``). Partial methods plot the residuals
-            after regressing Z (ranked first for Spearman). Combined cortex+subcortex
-            parcellations colour points by compartment.
+            methods ``spearman`` and ``pearson`` (default: the last of these used, else
+            ``"spearman"``). If :meth:`colocalize` regressed Z from X and/or Y, those sides
+            are plotted as residuals (ranked first for Spearman) and labelled "residual"; the
+            correlation is labelled "partial" (Z regressed from both sides, including Y
+            regressed by :meth:`clean_y`) or "semi-partial" (one side). Combined
+            cortex+subcortex parcellations colour points by compartment.
 
             Selecting several Y rows (``Y_maps="all"`` or a list) draws one regression line
             per row instead, with a mean line and the mean correlation (Fisher-z averaged) in
@@ -5462,10 +5500,10 @@ class NiSpace:
             or from labels passed as ``groups``. A group-level map (``cohen(a,b)``, ``hedges(a,b)``,
             ``pairedcohen(a,b)``) is a single row: use the scatter plot.
 
-            By default, the data are plotted as they are (as fitted, transformed, or residualized
-            for partial methods), so offsets and scales stay visible, e.g. each subject's mean
+            By default, the data are plotted as they are (as fitted, transformed, or residuals
+            of the Z regression), so offsets and scales stay visible, e.g. each subject's mean
             deviation for ``zscore(a,b)``. ``plot_kwargs`` options: ``ranks`` (bool, default
-            False; plot ranks, for any non-partial method), ``standardize`` (bool, default
+            False; plot ranks of the sides without Z regression), ``standardize`` (bool, default
             False; z-score each row's plotted values, so a line's slope is the correlation of
             what is shown), ``color_by`` (``"compartment"`` or None; one Y row), ``max_panels``
             (default 12), ``ncols``, ``line`` (default True; one Y row), ``scatter_kws``,
@@ -5523,8 +5561,10 @@ class NiSpace:
             in :meth:`get_p_values`.
         title : str, default "auto"
             Plot title. ``"auto"`` builds one from the method/context (recomputed
-            for each statistic when multiple ``stats`` are plotted in one call).
-            A custom string is used verbatim for every statistic's plot.
+            for each statistic when multiple ``stats`` are plotted in one call),
+            including a line on any Z regression, e.g. "Z regressed from X and Y (gm, si)"
+            (Z names for up to 3 maps, else their number). A custom string is used verbatim
+            for every statistic's plot.
         sort_by : {None, "coloc", "abs_coloc", "z", "abs_z", "p"}, optional
             Sort X categories by the mean (or abs mean) observed value,
             z-score, or p-value across Y rows. Also enables truncation (see
@@ -5827,6 +5867,9 @@ class NiSpace:
                     # one part per line: keeps the title narrower than the plot, so it can't run
                     # into the legend column right of it
                     _title += f"\nafter {nice_stats_labels(Y_transform.replace('(a,b)', ''))} transform"
+                _z_line = self._z_title_line(method)
+                if _z_line:
+                    _title += f"\n{_z_line}"
                 if permute_what:
                     _perm_str = nice_stats_labels(permute_what)
                     if values == "z":
@@ -6320,7 +6363,7 @@ class NiSpace:
             retrieved or ``force_dict=True``, otherwise a single DataFrame.
             If ``return_nulls=True``, a ``(colocalizations, nulls)`` tuple is
             returned instead. See :meth:`colocalize`'s Returns section --
-            ``"rho"`` (pearson/spearman/partial*) is on the Fisher-z scale by
+            ``"rho"`` (pearson/spearman) is on the Fisher-z scale by
             default (that call's ``r_to_z``, not re-resolved here), same key
             name regardless of scale.
         """
@@ -6853,7 +6896,7 @@ class NiSpace:
                 "groups_nan_idc": getattr(self, "_groups_nan_idc", None),
                 "groups_levels": getattr(self, "_groups_levels", None),
                 "subjects_no_nan": getattr(self, "_subjects_no_nan", None),
-                "paired": None,
+                "dependent": None,
                 "y_hash": None,
             }
         return design
@@ -6864,7 +6907,7 @@ class NiSpace:
         """Group-permutation null maps of a Y transform, shared by permute(what="groups") and
         compare_within_region().
 
-        Labels are shuffled (swapped within subjects for paired designs); after between-subject
+        Labels are shuffled (swapped within subjects for dependent designs); after between-subject
         covariate regression in clean_y(), the Freedman-Lane permutation is used instead (see
         nispace.core.group_nulls). Cached in ``self._nulls["groups_null"]`` and reused when the
         transform, its groups/subjects, Y, the covariates, the permutation settings and -- if
@@ -6878,7 +6921,17 @@ class NiSpace:
         Y_transform = _lower_strip_ws(Y_transform)
         n_proc = self._n_proc if n_proc is None else n_proc
         verbose = self._verbose if verbose is None else verbose
-        groups_kwargs = {"paired": "auto", "strategy": "shuffle"} | (groups_kwargs or {})
+        groups_kwargs = dict(groups_kwargs or {})
+        if "paired" in groups_kwargs:  # deprecated alias (#89)
+            groups_kwargs["dependent"] = _resolve_renamed(
+                lgr, "groups_paired", groups_kwargs.pop("paired"),
+                "groups_dependent", groups_kwargs.get("dependent"), removed_in="0.2.0")
+        unknown = set(groups_kwargs) - {"dependent", "strategy"}
+        if unknown:
+            lgr.critical_raise(f"Unknown group permutation argument(s): "
+                               f"{sorted('groups_' + k for k in unknown)}. Supported: "
+                               "'groups_dependent', 'groups_strategy'.", TypeError)
+        groups_kwargs = {"dependent": "auto", "strategy": "shuffle"} | groups_kwargs
         self._check_transform(Y_transform)
         design = self._get_transform_design(Y_transform)
         groups = design["groups_no_nan"]
@@ -6898,20 +6951,19 @@ class NiSpace:
                                "The observed transform no longer matches Y; re-run transform_y().",
                                ValueError)
 
-        # transform function and pairing
+        # transform function and dependent (within-subject) vs. independent groups
         Y_transform_ab = Y_transform
         if design["groups_levels"] is not None:
             Y_transform_ab = _resolve_group_labels(Y_transform, design["groups_levels"])
-        apply_transform, paired = _get_transform_fun(Y_transform_ab, return_df=False,
-                                                     return_paired=True, dtype=self._dtype,
-                                                     ignore_nan_warnings=True)
-        if groups_kwargs["paired"] not in ["auto", True, False]:
-            lgr.warning("Argument 'groups_paired' must be of boolean type or 'auto' not "
-                        f"'{groups_kwargs['paired']}'! Setting to 'auto'.")
-            groups_kwargs["paired"] = "auto"
-        if groups_kwargs["paired"] == "auto":
-            groups_kwargs["paired"] = paired
-        paired = groups_kwargs["paired"]
+        apply_transform, dependent = _get_transform_fun(Y_transform_ab, return_df=False,
+                                                        return_dependent=True, dtype=self._dtype,
+                                                        ignore_nan_warnings=True)
+        if groups_kwargs["dependent"] not in ["auto", True, False]:
+            lgr.critical_raise("'groups_dependent' must be True, False or 'auto', not "
+                               f"{groups_kwargs['dependent']!r}.", ValueError)
+        if groups_kwargs["dependent"] == "auto":
+            groups_kwargs["dependent"] = dependent
+        dependent = groups_kwargs["dependent"]
         strategy = groups_kwargs["strategy"]
 
         # null scheme: label shuffling, or Freedman-Lane after between-subject covariates
@@ -6937,7 +6989,7 @@ class NiSpace:
             "transform": Y_transform,
             "design": _hash_arrays(groups, nan_idc, subjects),
             "y_hash": y_hash,
-            "paired": bool(paired),
+            "dependent": bool(dependent),
             "strategy": strategy,
             "scheme": scheme,
             "covariates": _between_steps_hash(steps) if scheme == "freedman-lane" else "none",
@@ -6963,29 +7015,30 @@ class NiSpace:
         if scheme == "freedman-lane":
             names = [n for st in steps for n in st["nuisance_names"]]
             fl = _FreedmanLane(steps[0]["Y_pre"], steps, keep,
-                               subjects=subjects if paired else None, dtype=self._dtype)
+                               subjects=subjects if dependent else None, dtype=self._dtype)
             lgr.info(f"Freedman-Lane group permutation: residuals of Y ~ covariates "
                      f"({', '.join(names) if names else 'none'}) are permuted"
-                     f"{' within subjects' if paired else ''} and the covariate regression is "
+                     f"{' within subjects' if dependent else ''} and the covariate regression is "
                      "repeated for every permutation.")
-            if paired and names:
+            if dependent and names:
                 N_keep = np.column_stack([st["nuisance"] for st in steps])[keep]
                 const = [n for n, col in zip(names, N_keep.T)
                          if all(np.unique(col[subjects == s_]).size <= 1 for s_ in np.unique(subjects))]
                 if const:
-                    lgr.info(f"Covariates constant within subjects drop out of the paired "
-                             f"comparison: {', '.join(const)}.")
+                    lgr.info(f"Covariates constant within subjects drop out of the dependent-"
+                             f"groups comparison: {', '.join(const)}.")
             if fl.perm_pos.size < keep.sum():
                 lgr.info(f"{keep.sum() - fl.perm_pos.size} map(s) with missing covariates are "
                          "left out of the permutation.")
         else:
-            lgr.info(f"Group permutation: {'paired' if paired else 'unpaired'}, {strategy}.")
-        if paired and subjects is None:
-            lgr.critical_raise("Paired group permutation requires 'subjects' in transform_y().",
-                               ValueError)
+            lgr.info(f"Group permutation: {'dependent' if dependent else 'independent'} groups, "
+                     f"{strategy}.")
+        if dependent and subjects is None:
+            lgr.critical_raise("Group permutation with dependent groups requires 'subjects' in "
+                               "transform_y().", ValueError)
         cube = generate_group_nulls(
             Y_obs, groups, subjects, apply_transform, n_perm=n_perm,
-            seed=seed_used, n_proc=n_proc, paired=paired, strategy=strategy, fl=fl,
+            seed=seed_used, n_proc=n_proc, dependent=dependent, strategy=strategy, fl=fl,
             memmap_path=memmap_path, desc=desc, verbose=verbose,
         )
         labels = list(self._Y_trans[_get_df_string("ytrans", ytrans=Y_transform)].index)

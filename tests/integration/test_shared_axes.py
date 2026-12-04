@@ -36,7 +36,7 @@ def _attr(res, axis, x=None, y=None):
     return a
 
 
-# --- ground truth: attribution == colocalize(partial*) -------------------------------------------
+# --- ground truth: attribution == colocalize() with Z regression -------------------------------------------
 
 @pytest.mark.parametrize("method", ["spearman", "pearson"])
 def test_single_axis_partial_equals_colocalize(rng, method):
@@ -44,8 +44,8 @@ def test_single_axis_partial_equals_colocalize(rng, method):
     res = shared_axes(_nsp(x, y), axes=["gm", "radial"], method=method, null_check=False)
     for axis in ["gm", "radial"]:
         ref = _nsp(x, y, z=axis)
-        ref.colocalize(f"partial{method}", r_to_z=False)
-        expected = ref.get_colocalizations(f"partial{method}")
+        ref.colocalize(method, r_to_z=False)
+        expected = ref.get_colocalizations(method)
         got = _attr(res, axis).pivot(index="y", columns="x", values="rho_partial")
         np.testing.assert_allclose(got.values, expected.values, atol=1e-5)
 
@@ -55,13 +55,11 @@ def test_joint_partial_and_observed_equal_colocalize(rng):
     axes = ["gm", "radial", "ap", "si"]
     res = shared_axes(_nsp(x, y), axes=axes, null_check=False)
     ref = _nsp(x, y, z=axes)
-    ref.colocalize("partialspearman", r_to_z=False)
-    ref.colocalize("spearman", regress_z=False, r_to_z=False)
+    partial = ref.colocalize("spearman", r_to_z=False, store=False)
+    observed = ref.colocalize("spearman", regress_z=False, r_to_z=False, store=False)
     joint = _attr(res, "joint")
-    np.testing.assert_allclose(joint["rho_partial"].values,
-                               ref.get_colocalizations("partialspearman").values[0], atol=1e-5)
-    np.testing.assert_allclose(joint["rho"].values,
-                               ref.get_colocalizations("spearman").values[0], atol=1e-5)
+    np.testing.assert_allclose(joint["rho_partial"].values, partial.values[0], atol=1e-5)
+    np.testing.assert_allclose(joint["rho"].values, observed.values[0], atol=1e-5)
 
 
 def test_loadings_and_axis_corr(rng, dk_axes):
@@ -332,15 +330,15 @@ def test_y_components_group_centred(rng):
 
 
 def test_component_attribution_equals_colocalize_with_axes_as_z(rng):
-    """Partialling a component axis = colocalize('partialspearman') with that row of the
+    """Partialling a component axis = colocalize('spearman') with Z = that row of the
     returned axes table passed as z."""
     x, y = rng.normal(size=(4, N_DK)), rng.normal(size=(1, N_DK))
     res = shared_axes(_nsp(x, y), axes=["gm"], x_components=2, null_check=False)
     for axis in ["X-PC1", "X-PC2"]:
         ref = _nsp(x, y, z=res["axes"].loc[[axis]])
-        ref.colocalize("partialspearman", r_to_z=False)
+        ref.colocalize("spearman", r_to_z=False)
         got = _attr(res, axis).pivot(index="y", columns="x", values="rho_partial")
-        np.testing.assert_allclose(got.values, ref.get_colocalizations("partialspearman").values,
+        np.testing.assert_allclose(got.values, ref.get_colocalizations("spearman").values,
                                    atol=1e-5)
     assert set(res["axes"].index) == {"gm", "X-PC1", "X-PC2"}
 

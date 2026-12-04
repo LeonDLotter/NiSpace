@@ -26,7 +26,7 @@ from nispace.core.transform_y import (
     _parse_transform_formula,
     _get_transform_fun,
     _FUN_MAP,
-    _PAIRED_FORMULAS,
+    _DEPENDENT_FORMULAS,
     _group_levels,
     _resolve_group_labels,
     _describe_transform,
@@ -160,14 +160,14 @@ def test_parse_transform_formula_valid():
     assert wildcard == "elemdiff(*,*)"
     assert fun is elem_diff
     assert args == ["a", "b"]
-    assert paired is True  # elemdiff(*,*) is in _PAIRED_FORMULAS
+    assert paired is True  # elemdiff(*,*) is in _DEPENDENT_FORMULAS
 
 
 def test_parse_transform_formula_cohen_is_not_paired():
-    # only "pairedcohen", not plain "cohen", is in _PAIRED_FORMULAS
+    # only "pairedcohen", not plain "cohen", is in _DEPENDENT_FORMULAS
     _, wildcard, _, _, paired = _parse_transform_formula("cohen(a,b)")
     assert wildcard == "cohen(*,*)"
-    assert wildcard not in _PAIRED_FORMULAS
+    assert wildcard not in _DEPENDENT_FORMULAS
     assert paired is False
 
 
@@ -232,10 +232,10 @@ def test_get_transform_fun_return_df_false_gives_raw_array(toy_y):
     assert res.shape == (1, 4)
 
 
-def test_get_transform_fun_return_paired_reports_flag(toy_y, toy_groups):
-    fun, paired = _get_transform_fun("a-b", return_paired=True)
+def test_get_transform_fun_return_dependent_reports_flag(toy_y, toy_groups):
+    fun, paired = _get_transform_fun("a-b", return_dependent=True)
     assert paired is True
-    fun2, paired2 = _get_transform_fun("cohen(a,b)", return_paired=True)
+    fun2, paired2 = _get_transform_fun("cohen(a,b)", return_dependent=True)
     assert paired2 is False
 
 
@@ -424,7 +424,7 @@ def test_transform_y_reference_group_size_follows_formula(rng, caplog):
 def test_parse_transform_formula_logfc_is_paired():
     # logfc is computed per subject (log(a/b) of matched rows), like prc
     _, wildcard, _, _, paired = _parse_transform_formula("logfc(a,b)")
-    assert wildcard in _PAIRED_FORMULAS and paired is True
+    assert wildcard in _DEPENDENT_FORMULAS and paired is True
 
 
 @pytest.mark.parametrize("condition", ["between", "standardize", "nonpositive"])
@@ -475,12 +475,12 @@ def test_transform_y_stores_design_per_transform(rng):
     d2 = nsp._get_transform_design("cohen(patient,control)")
     assert (d1["groups_no_nan"] == (groups == "patient")).all()
     assert (d2["groups_no_nan"] == (other == "patient")).all()
-    assert d1["y_hash"] == d2["y_hash"] and d1["paired"] is False
+    assert d1["y_hash"] == d2["y_hash"] and d1["dependent"] is False
 
 
 def test_transform_y_paired_without_subjects_stores_subject_order(rng):
     nsp, groups = _toy_nispace_groups(rng, ["pre", "post"])
     nsp.transform_y("pairedcohen(post,pre)", groups=groups)
     d = nsp._get_transform_design("pairedcohen(post,pre)")
-    assert d["paired"] is True
+    assert d["dependent"] is True
     np.testing.assert_array_equal(d["subjects_no_nan"], np.r_[np.arange(8), np.arange(8)])

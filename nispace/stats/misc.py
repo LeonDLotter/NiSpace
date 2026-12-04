@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from numba import njit
 from itertools import permutations
-from ..utils.utils import tqdm
+from ..utils.utils import tqdm, _resolve_renamed
 from joblib import Parallel, delayed
 
 from scipy.stats import zscore, norm, rankdata
@@ -70,8 +70,8 @@ def residuals_nan(x, y, decenter=False):
     plain ``np.ndarray`` inputs (no pandas). This is the version actually
     used throughout NiSpace: by ``core/clean_y.py`` for covariate regression
     and by ``core/colocalize.py``'s ``_rank_regress`` to residualize X/Y
-    against Z before correlating (the real mechanism behind
-    ``method="partialpearson"/"partialspearman"`` in ``colocalize()`` — see
+    against Z before correlating (partial correlations in ``colocalize()`` with
+    ``regress_z``) — see
     :func:`nispace.stats.coloc.partialcorr` for the standalone version
     without NaN handling that is *not* on this code path).
 
@@ -333,8 +333,8 @@ def pca(data, n_components=None, standardize=False, return_ev=False):
     return (out, ev) if return_ev else out
 
 
-def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_perm=1,
-                   n_proc=1, seed=None, verbose=False):
+def permute_groups(groups, strategy="shuffle", dependent=None, subjects=None, n_perm=1,
+                   n_proc=1, seed=None, verbose=False, paired=None):
     """Permute group-membership labels for group-comparison null distributions.
 
     Plain numpy/pandas + joblib (no numba); operates on discrete group labels,
@@ -347,64 +347,64 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
     groups : array-like
         Group/session labels, length n_samples.
     strategy : str, default="shuffle"
-        Must contain one of ``"shuff"``, ``"draw"`` (unpaired only), or
-        ``"prop"``. What each does depends on `paired`:
+        Must contain one of ``"shuff"``, ``"draw"`` (independent only), or
+        ``"prop"``. What each does depends on `dependent`:
 
-        * ``"shuff"`` -- **unpaired**: one free random permutation of the
+        * ``"shuff"`` -- **independent**: one free random permutation of the
           whole `groups` vector (``rng.permutation``) -- the classic
           permutation-test null, exchanging labels with no constraint beyond
-          the overall label counts staying fixed. **paired**: an independent
+          the overall label counts staying fixed. **dependent**: a separate
           random permutation of each subject's own labels across their
           sessions (a free per-subject sign-flip) -- every one of the
           ``n_labels!`` orderings is equally likely for every subject,
           independently of every other subject.
-        * ``"prop"`` (proportional) -- **unpaired**: iteratively assigns each
+        * ``"prop"`` (proportional) -- **independent**: iteratively assigns each
           new group the same *proportion* of samples from every original
           group as that original group's overall share of the sample, so the
           permuted groups reproduce the original composition as closely as
-          floor-rounding allows. **paired**: splits subjects into exactly
+          floor-rounding allows. **dependent**: splits subjects into exactly
           ``floor(n_subjects / n_labels!)`` blocks, one per possible session-label
           ordering (for 2 sessions: exactly half the subjects keep the
           original order, half get the fully swapped order) -- a *fixed*,
           balanced split, not a free per-subject choice. This mirrors
           JuSpace's own exact-permutation scheme :cite:`dukart2021` (``compute_exact_pvalue.m``):
-          the unpaired "es between" case (``options(1)==1``) draws a fixed,
+          the independent "es between" case (``options(1)==1``) draws a fixed,
           ``round()``-determined count from each original group's pool into
-          each new group (not a free permutation), and the paired "es
+          each new group (not a free permutation), and the dependent "es
           within" case (``options(1)==2``) uses a fixed vector
           ``v = [ones(floor(N/2),1); 2*ones(floor(N/2)+1,1)]`` to force an
           exact half-swap/half-keep split, randomized only in *which*
           subjects land in which half -- the same restriction as NiSpace's
-          paired ``"prop"`` above.
-        * ``"draw"`` -- **unpaired only**: draws `groups` with replacement
+          dependent ``"prop"`` above.
+        * ``"draw"`` -- **independent only**: draws `groups` with replacement
           (``rng.choice(..., replace=True)``), a bootstrap-style resample
           rather than a strict relabeling (label counts are not preserved
           exactly, and repeats are possible).
 
         **Default is ``"shuffle"``, not ``"prop"``, because ``"prop"``'s fixed
-        (unpaired) / exactly-balanced (paired) restriction shrinks the space
+        (independent) / exactly-balanced (dependent) restriction shrinks the space
         of achievable permutations relative to the free ``"shuffle"`` scheme,
         which narrows the resulting null distribution and inflates the false
         positive rate.** This was empirically confirmed via
         ``docs/nb_benchmarks/bench03_group_permutation_fpr.ipynb`` (GRF-based
         FPR benchmark for :meth:`~nispace.api.NiSpace.permute`'s
         ``what="groups"`` mode): with ``strategy="proportional"``, FPR was
-        inflated for both paired and unpaired designs, worst for **paired**
+        inflated for both dependent and independent designs, worst for **dependent**
         at small `n_subjects` (e.g. FPR ~0.09 at n_subjects=10 vs. nominal
         0.05, shrinking towards ~0.06 by n_subjects=30 but never fully
-        resolving) -- consistent with the paired case's exact 50/50 split
+        resolving) -- consistent with the dependent case's exact 50/50 split
         being the more restrictive of the two ``"prop"`` variants. Switching
-        both paired and unpaired to ``"shuffle"`` resolved this completely
+        both dependent and independent to ``"shuffle"`` resolved this completely
         (FPR ~0.05 across all tested `n_subjects`, with no residual trend).
         ``"prop"``/``"draw"`` remain available for cases that specifically
         need a fixed-composition or bootstrap-style null.
-    paired : bool, default=False
+    dependent : bool, default=False (``None``)
         If True, permute within each subject (across that subject's own
         group/session labels) instead of across the whole sample; requires
         `subjects`.
     subjects : array-like, optional
         Subject identifier per sample, same length as `groups`. Required if
-        `paired=True`.
+        `dependent=True`.
     n_perm : int, default=1
         Number of permuted label vectors to generate.
     n_proc : int, default=1
@@ -414,6 +414,8 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
     verbose : bool or "debug", optional
         Show a progress bar; "debug" additionally prints per-group sample
         counts for the "prop" strategy (permutation 0 only).
+    paired : bool, optional
+        Deprecated alias of `dependent` (renamed in 0.1.0); will be removed in 0.2.0.
 
     Returns
     -------
@@ -424,24 +426,26 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
     Raises
     ------
     ValueError
-        If `paired=True` without `subjects`, if group sizes are unequal
-        across sessions in the paired case, or if `strategy` doesn't match
+        If `dependent=True` without `subjects`, if group sizes are unequal
+        across sessions in the dependent case, or if `strategy` doesn't match
         a known mode.
 
     References
     ----------
     :cite:`dukart2021`.
     """
+    dependent = bool(_resolve_renamed(lgr, "paired", paired, "dependent", dependent,
+                                      removed_in="0.2.0"))  # deprecated alias (#89)
     groups = np.array(groups)
     n = len(groups)
     group_labels, group_sizes = np.unique(groups, return_counts=True)
     n_labels = len(group_labels)
     lgr.debug(f"{n} samples with labels: {group_labels} with sizes {group_sizes}")
     
-    if paired:
+    if dependent:
         # get subjects
         if subjects is None:
-            raise ValueError("Paired permutation requires argument 'subjects'!")
+            raise ValueError("Permutation of dependent groups requires argument 'subjects'!")
         subjects = np.array(subjects)
         unique_subjects = np.unique(subjects)
         n_subjects = len(unique_subjects)
@@ -454,8 +458,8 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
         
     groups_perm = []
 
-    # unpaired: permute across the whole set
-    if not paired:
+    # independent: permute across the whole set
+    if not dependent:
         
         # proportional: permuted groups have the same size & proportion of subjects as the original groups
         if "prop" in strategy:
@@ -504,9 +508,9 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
         
         # not defined
         else:
-            raise ValueError(f"Unknown unpaired permutation strategy: {strategy}!")
+            raise ValueError(f"Unknown permutation strategy for independent groups: {strategy}!")
         
-    # paired: permute within each subject
+    # dependent: permute within each subject
     else:
         
         # proportional: permuted sessions are equally sized and consist of 50% of each original session
@@ -555,7 +559,7 @@ def permute_groups(groups, strategy="shuffle", paired=False, subjects=None, n_pe
                 
         # not defined
         else:
-            raise ValueError(f"Unknown paired permutation strategy: {strategy}!")
+            raise ValueError(f"Unknown permutation strategy for dependent groups: {strategy}!")
         
     # Run
     groups_perm = Parallel(n_jobs=n_proc)(

@@ -30,6 +30,24 @@ class CriticalRaiseLogger(logging.Logger):
         raise error(message)
     
     
+def _warn_renamed(logger, old, new, removed_in, since="0.1.0"):
+    """Deprecation warning for a renamed parameter, always naming the version that removes the
+    old name (search the code for that version before releasing it)."""
+    logger.warning(f"'{old}' was renamed to '{new}' in NiSpace {since}; '{old}' will be removed "
+                   f"in NiSpace {removed_in}.")
+
+
+def _resolve_renamed(logger, old, old_value, new, new_value, removed_in, since="0.1.0"):
+    """Value of a renamed parameter given under its new or its deprecated old name (None = not
+    given). The old name warns (see _warn_renamed); both names raise TypeError."""
+    if old_value is None:
+        return new_value
+    if new_value is not None:
+        logger.critical_raise(f"Pass either '{new}' or '{old}' (deprecated), not both.", TypeError)
+    _warn_renamed(logger, old, new, removed_in, since)
+    return old_value
+
+
 def _init_lgr(lgr_name="nispace", datefmt="%d/%m/%y %H:%M:%S"):
     logging.setLoggerClass(CriticalRaiseLogger)
     logger = logging.getLogger(lgr_name)

@@ -242,28 +242,28 @@ _FUN_MAP = {
     "centile(*,*)": centile_fast,
 }
 
-_PAIRED_FORMULAS = {"elemdiff(*,*)", "pairedcohen(*,*)", "prc(*,*)", "logfc(*,*)"}
+_DEPENDENT_FORMULAS = {"elemdiff(*,*)", "pairedcohen(*,*)", "prc(*,*)", "logfc(*,*)"}
 
 
 def _parse_transform_formula(formula):
-    """formula -> (formula, formula_wildcard, trans_fun, args, paired). Single source
+    """formula -> (formula, formula_wildcard, trans_fun, args, dependent). Single source
     of parsing/validation shared by _get_transform_fun and other callers that need
     the parsed formula without the full apply_transform closure."""
     formula, formula_wildcard = _normalize_formula(formula)
     if formula_wildcard not in _FUN_MAP:
         raise ValueError(f"Provided formula ('{formula_wildcard}'; * = a|b|y) not allowed! "
                          f"Must be one of: {list(_FUN_MAP.keys())}.")
-    paired = formula_wildcard in _PAIRED_FORMULAS
+    dependent = formula_wildcard in _DEPENDENT_FORMULAS
     trans_fun = _FUN_MAP[formula_wildcard]
     args = _args_to_tuple(formula)
     args = [arg for arg in args if arg is not None]
-    return formula, formula_wildcard, trans_fun, args, paired
+    return formula, formula_wildcard, trans_fun, args, dependent
 
 
-def _get_transform_fun(formula, return_df=True, return_paired=False,
+def _get_transform_fun(formula, return_df=True, return_dependent=False,
                        dtype=np.float32, ignore_nan_warnings=False):
     # parse and validate the formula
-    formula, formula_wildcard, trans_fun, args, paired = _parse_transform_formula(formula)
+    formula, formula_wildcard, trans_fun, args, dependent = _parse_transform_formula(formula)
 
     # create transform function
     def apply_transform(y=None, groups=None, subjects=None):
@@ -310,7 +310,7 @@ def _get_transform_fun(formula, return_df=True, return_paired=False,
         # return
         return res
     
-    return apply_transform if return_paired == False else (apply_transform, paired) 
+    return apply_transform if return_dependent == False else (apply_transform, dependent) 
 
 
 # def _get_transform_interpreter(formula, return_df=True):

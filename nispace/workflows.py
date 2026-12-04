@@ -6,8 +6,9 @@ import matplotlib.pyplot as plt
 import logging
 lgr = logging.getLogger(__name__)
 from . import NiSpace
-from .utils.utils import set_log
-from .core.constants import _PARC_DEFAULT, _COLOC_METHODS
+from .utils.utils import set_log, _resolve_renamed
+from .core.constants import _PARC_DEFAULT
+from .core.colocalize import _check_coloc_method
 from .datasets import fetch_reference, reference_lib, _check_parcellation
 
 
@@ -37,10 +38,8 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
 
     # check colocalization method
     if isinstance(colocalization_method, (list, tuple)):
-       if not all(method in _COLOC_METHODS for method in colocalization_method):
-           raise lgr.critical_raise("'colocalization_method' must be one or a list of "
-                                    f"{list(_COLOC_METHODS.keys())} not {colocalization_method}!",
-                                    ValueError)
+       for method in colocalization_method:
+           _check_coloc_method(method)
     else:
         raise lgr.critical_raise("'colocalization_method' must be a string or a list of strings!",
                                  TypeError)
@@ -404,7 +403,7 @@ def group_colocalization(y, design,
                          mc_method="fdr_bh",
                          normalize_colocalizations=True,
                          pooled_p=False,
-                         paired=False,
+                         dependent=None,
                          plot_design_between=True,
                          plot=True,
                          n_perm=10000,
@@ -421,7 +420,8 @@ def group_colocalization(y, design,
                          colocalize_kwargs=None,
                          permute_kwargs=None,
                          correct_p_kwargs=None,
-                         plot_kwargs=None):
+                         plot_kwargs=None,
+                         paired=None):
     """Group-comparison colocalization workflow.
 
     Compares Y maps between two groups of individual subjects/observations
@@ -435,16 +435,16 @@ def group_colocalization(y, design,
         Input Y data: one map per individual subject/observation (not group-level
         summary maps). Passed straight through to ``NiSpace.fit``.
     design : list, array-like, or pandas DataFrame
-        Group (and, if ``paired=True``, subject) labels, one row per row of ``y``
+        Group (and, if ``dependent=True``, subject) labels, one row per row of ``y``
         (row count must match ``len(y)``, else raises ``ValueError``). Accepted forms:
 
         - 1-D list/array/Series: group labels (any two values, e.g. 0/1 or
-          ``"HC"``/``"AN"``). Raises ``ValueError`` if ``paired=True`` (a 1-D input
+          ``"HC"``/``"AN"``). Raises ``ValueError`` if ``dependent=True`` (a 1-D input
           cannot carry subject IDs).
         - 2-D ``ndarray``: columns ``["groups"(, "subjects"), V0, V1, ...]``
-          (subjects column only if ``paired=True``).
+          (subjects column only if ``dependent=True``).
         - ``DataFrame``: must have a ``"groups"`` column (and a ``"subjects"``
-          column if ``paired=True``).
+          column if ``dependent=True``).
 
         Any columns beyond the mandatory group(+subject) column(s) are treated as
         Y covariates and automatically regressed out via :meth:`NiSpace.clean_y`
@@ -485,7 +485,7 @@ def group_colocalization(y, design,
     comparison_method : str or None, default=None
         Formula passed to :meth:`NiSpace.transform_y` to reduce Y to a single
         group-comparison effect-size map. When ``None``, defaults to ``"hedges(a,b)"``
-        if ``paired=False``, otherwise ``"pairedcohen(a,b)"``. This transform is then
+        if ``dependent=False``, otherwise ``"pairedcohen(a,b)"``. This transform is then
         reused as ``Y_transform`` for colocalization, permutation, plotting, and
         result retrieval.
 
@@ -508,11 +508,11 @@ def group_colocalization(y, design,
         choice here**: for group-label permutation (``what="groups"``),
         :meth:`NiSpace.permute` always answers a group-level question and forces
         ``pooled_p="mean"`` regardless of what is passed (with a warning on conflict).
-    paired : bool, default=False
-        Whether groups are paired/matched by subject (e.g. pre/post, or matched
+    dependent : bool, default=False (``None``)
+        Whether the groups are dependent, i.e. matched by subject (e.g. pre/post, or matched
         case-control pairs). Governs ``design`` parsing rules, the dynamic default of
         ``comparison_method``, and is passed to :meth:`NiSpace.permute` as
-        ``groups_paired``.
+        ``groups_dependent``.
     plot_design_between : bool, default=True
         Whether to plot the between-subject design matrix (diagnostic only). Only
         takes effect when ``design`` has covariate columns that trigger
@@ -560,6 +560,8 @@ def group_colocalization(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+    paired : bool, optional
+        Deprecated alias of ``dependent`` (renamed in 0.1.0); will be removed in 0.2.0.
 
     Returns
     -------
@@ -568,6 +570,8 @@ def group_colocalization(y, design,
         ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
     verbose = set_log(lgr, verbose)
+    dependent = bool(_resolve_renamed(lgr, "paired", paired, "dependent", dependent,
+                                      removed_in="0.2.0"))  # deprecated alias (#89)
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
     init_kwargs = {} if init_kwargs is None else init_kwargs
@@ -609,8 +613,8 @@ def group_colocalization(y, design,
     # 1d
     if isinstance(design, (list, tuple)) or \
         (isinstance(design, (np.ndarray, pd.Series)) and design.ndim==1):
-        if paired:
-            lgr.critical_raise("If paired==True, design must have two columns: 'group' and 'subjects'.",
+        if dependent:
+            lgr.critical_raise("If dependent==True, design must have two columns: 'group' and 'subjects'.",
                                ValueError)
         else:
             lgr.info("1d array provided for design. Assuming this to be group labels.")
@@ -620,8 +624,8 @@ def group_colocalization(y, design,
             )
     # 2darray
     elif isinstance(design, np.ndarray) and design.ndim==2:
-        if paired:
-            lgr.info("2d array provided for design with paired==True. Assuming first column "
+        if dependent:
+            lgr.info("2d array provided for design with dependent==True. Assuming first column "
                      "to be group labels, second column to be subjects, and remaining to be covariates.")
             design = pd.DataFrame(
                 design, 
@@ -638,10 +642,10 @@ def group_colocalization(y, design,
             )
     # dataframe
     elif isinstance(design, pd.DataFrame):
-        lgr.info("DataFrame provided for design. Expecting 'groups' and, if paired==True, 'subjects' columns.")
-        if paired:
+        lgr.info("DataFrame provided for design. Expecting 'groups' and, if dependent==True, 'subjects' columns.")
+        if dependent:
             if "groups" not in design.columns or "subjects" not in design.columns:
-                lgr.critical_raise("If a DataFrame is passed for design with paired==True, "
+                lgr.critical_raise("If a DataFrame is passed for design with dependent==True, "
                                    "it must have a 'groups' and a 'subjects' column.",
                                    KeyError)
         else:
@@ -661,8 +665,8 @@ def group_colocalization(y, design,
     
     ## CLEAN Y
     if not status["clean_y"] and \
-        ((not paired and design.shape[1] > 1) or (paired and design.shape[1] > 2)):
-        if not paired:
+        ((not dependent and design.shape[1] > 1) or (dependent and design.shape[1] > 2)):
+        if not dependent:
             y_covariates = design.iloc[:, 1:]       # exclude groups
             protect = design[["groups"]]
         else:
@@ -680,14 +684,14 @@ def group_colocalization(y, design,
 
     ## TRANSFORM
     if not status["transform_y"]:
-        if comparison_method is None and not paired:
+        if comparison_method is None and not dependent:
             comparison_method = "hedges(a,b)"
-        elif comparison_method is None and paired:
+        elif comparison_method is None and dependent:
             comparison_method = "pairedcohen(a,b)"
         transform_y_kwargs = dict(
             transform=comparison_method,
             groups=design["groups"],
-            subjects=design["subjects"] if paired else None,
+            subjects=design["subjects"] if dependent else None,
         ) | transform_y_kwargs
         nsp.transform_y(**transform_y_kwargs)
         status["transform_y"] = True
@@ -710,7 +714,7 @@ def group_colocalization(y, design,
             permute_kwargs_curr = dict(
                 method=method,
                 Y_transform=comparison_method,
-                groups_paired=paired,
+                groups_dependent=dependent,
                 groups_strategy="shuffle",
                 pooled_p=pooled_p,
                 n_perm=n_perm,
@@ -806,8 +810,8 @@ def paired_colocalization(y,
         no ``x_collection`` parameter here and no dedicated runtime check forbidding
         a string), not an enforced validation.
     z : array-like, DataFrame, or list, optional
-        Covariate maps to partial out. Required for partial correlation methods
-        (``"partialspearman"``, ``"partialpearson"``); ignored otherwise.
+        Covariate maps, regressed from X and Y before correlating (partial correlation;
+        :meth:`NiSpace.colocalize` with ``regress_z=True``, the default).
     standardize : str, default="xz"
         Which data to z-standardize (parcels). Can contain "x", "y", "z".
     space : str or None
@@ -828,8 +832,7 @@ def paired_colocalization(y,
         Aggregation used for the within-pair statistic: ``"mean"`` or
         ``"median"`` of the N diagonal entries. ``"auto"`` resolves to
         ``"mean"``. ``False`` is not supported and falls back to ``"mean"``.
-        For ``colocalization_method`` in {"pearson", "spearman",
-        "partialpearson", "partialspearman"}, the diagonal entries are always
+        For ``colocalization_method`` in {"pearson", "spearman"}, the diagonal entries are always
         aggregated on the Fisher-z scale -- if ``colocalize_kwargs`` overrides
         ``r_to_z=False``, the values are transformed on the fly for this
         aggregation step only (the underlying stored ``"rho"`` stays raw);
@@ -1380,7 +1383,7 @@ def group_xsea(y, design,
                normalize_colocalizations=True,
                xsea_aggregation_method=None,
                pooled_p=False,
-               paired=False,
+               dependent=None,
                plot_design_between=True,
                plot=True,
                n_perm=10000,
@@ -1397,7 +1400,8 @@ def group_xsea(y, design,
                colocalize_kwargs=None,
                permute_kwargs=None,
                correct_p_kwargs=None,
-               plot_kwargs=None):
+               plot_kwargs=None,
+               paired=None):
     """Group-comparison set enrichment analysis (XSEA) workflow.
 
     Equivalent to :func:`group_colocalization` with X treated as sets (e.g. gene
@@ -1419,7 +1423,7 @@ def group_xsea(y, design,
     y : array-like or pandas DataFrame or list
         Input Y data: one map per individual subject/observation.
     design : list, array-like, or pandas DataFrame
-        Group (and, if ``paired=True``, subject) labels. See :func:`group_colocalization`
+        Group (and, if ``dependent=True``, subject) labels. See :func:`group_colocalization`
         for the full accepted forms and validation rules.
     x : str or array-like, default="mRNA"
         Input X data, expected to carry set membership (e.g. a "set"/gene-set
@@ -1453,8 +1457,8 @@ def group_xsea(y, design,
         here, same reasoning as :func:`group_colocalization`.
     comparison_method : str or None, default=None
         Formula passed to :meth:`NiSpace.transform_y` to reduce Y to a single
-        group-comparison effect-size map. Defaults to ``"hedges(a,b)"`` (unpaired) or
-        ``"pairedcohen(a,b)"`` (paired). ``a`` is the smaller or alphabetically first
+        group-comparison effect-size map. Defaults to ``"hedges(a,b)"`` (independent groups) or
+        ``"pairedcohen(a,b)"`` (dependent). ``a`` is the smaller or alphabetically first
         group label; write the labels instead to set the direction explicitly, e.g.
         ``"hedges(patient,control)"`` (see :func:`group_colocalization`).
     mc_method : str or list, default="fdr_bh"
@@ -1479,8 +1483,8 @@ def group_xsea(y, design,
         inject anything into ``permute_kwargs`` — XSEA-ness is inherited
         automatically inside :meth:`NiSpace.permute` from ``colocalize_kwargs["xsea"]``,
         since there is no maps/sets axis to choose for group-label permutation.
-    paired : bool, default=False
-        Whether groups are paired/matched by subject.
+    dependent : bool, default=False (``None``)
+        Whether the groups are dependent, i.e. matched by subject (e.g. pre/post).
     plot_design_between : bool, default=True
         Whether to plot the between-subject design matrix (diagnostic only).
     plot : bool, default=True
@@ -1523,6 +1527,8 @@ def group_xsea(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+    paired : bool, optional
+        Deprecated alias of ``dependent`` (renamed in 0.1.0); will be removed in 0.2.0.
 
     Returns
     -------
@@ -1552,6 +1558,7 @@ def group_xsea(y, design,
         mc_method=mc_method,
         normalize_colocalizations=normalize_colocalizations,
         pooled_p=pooled_p,
+        dependent=dependent,
         paired=paired,
         plot_design_between=plot_design_between,
         plot=plot,

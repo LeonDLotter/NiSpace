@@ -21,7 +21,7 @@ ATOL = 1e-3
 # Mid-level: dispatcher called directly on plain arrays, no NiSpace involved
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("method", ["pearson", "spearman", "partialpearson", "partialspearman", "mlr"])
+@pytest.mark.parametrize("method", ["pearson", "spearman", "mlr"])
 def test_analytic_matches_bruteforce_non_xsea(rng, method):
     n_x, n_parcels = 4, 40
     X = rng.normal(size=(n_x, n_parcels))
@@ -29,12 +29,6 @@ def test_analytic_matches_bruteforce_non_xsea(rng, method):
     y = w @ X + rng.normal(scale=0.3, size=n_parcels)
 
     kwargs = {}
-    if method in {"partialpearson", "partialspearman"}:
-        # partial* methods are dispatched identically to pearson/spearman once
-        # Z has already been regressed out upstream -- exercise that path with
-        # X/y already "residualized" (here: just itself, since no Z involved
-        # at this level; the point is to confirm the shared code path works).
-        pass
 
     y_coloc = _get_colocalize_fun(method, r_to_z=True, adj_r2=True, dtype=np.float32)
     stat = _get_coloc_stats(method, drop_optional=True)[0]

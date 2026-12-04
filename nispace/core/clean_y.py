@@ -111,13 +111,13 @@ def _clean_y_between(Y_arr, covariates_between, n_subjects, protect,
     cat_cols, cont_cols = _detect_categoricals(bcov_df)
     lgr.info(f"Detected categorical covariates: {cat_cols or 'none'}; "
              f"continuous: {cont_cols or 'none'}.")
-    # a label per row (e.g. subject IDs in an unpaired design) is fitted perfectly by its dummies
+    # a label per row (e.g. subject IDs with independent groups) is fitted perfectly by its dummies
     for c in cat_cols:
         labels = bcov_df[c].dropna()
         if len(labels) > 1 and labels.nunique() == len(labels):
             lgr.critical_raise(f"Covariate '{c}' has a different value in every row (e.g. subject "
                                "IDs); regressing it out would remove all differences between "
-                               "subjects. In paired designs, pass subject IDs in 'protect'.",
+                               "subjects. With dependent groups (e.g. sessions), pass subject IDs in 'protect'.",
                                ValueError)
 
     # --- encode: continuous first, then categoricals one-hot, site last ---

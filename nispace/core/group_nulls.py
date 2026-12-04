@@ -6,7 +6,7 @@ Used by :meth:`nispace.api.NiSpace.permute` (``what="groups"``) and
 recomputed under one permutation.
 
 Without between-subject covariates, group labels are shuffled (or swapped within subjects
-for paired designs) and the transform is recomputed on the data. With covariates regressed
+for dependent designs) and the transform is recomputed on the data. With covariates regressed
 out by :meth:`~nispace.api.NiSpace.clean_y`, shuffling labels on the cleaned data gives too
 narrow a null whenever the covariates are associated with group: shuffling breaks that
 association, and with it the extra variance of the group effect that it causes. The
@@ -55,7 +55,7 @@ def _between_steps_hash(steps):
 # permutations
 # ------------------------------------------------------------------------------------------
 
-def _row_permutations(groups, subjects=None, paired=False, n_perm=1, seed=None):
+def _row_permutations(groups, subjects=None, dependent=False, n_perm=1, seed=None):
     """Row permutations matching :func:`~nispace.stats.misc.permute_groups` ("shuffle").
 
     Consumes each permutation's random generator (``default_rng(seed + i)``) exactly like
@@ -69,8 +69,8 @@ def _row_permutations(groups, subjects=None, paired=False, n_perm=1, seed=None):
     groups : array-like, shape (n,)
         Group labels of the rows taking part in the permutation.
     subjects : array-like, shape (n,), optional
-        Subject IDs; required if `paired`.
-    paired : bool
+        Subject IDs; required if `dependent`.
+    dependent : bool
         Swap rows only within subjects.
     n_perm : int
     seed : int, optional
@@ -81,15 +81,15 @@ def _row_permutations(groups, subjects=None, paired=False, n_perm=1, seed=None):
     """
     groups = np.asarray(groups)
     n = len(groups)
-    if paired:
+    if dependent:
         if subjects is None:
-            raise ValueError("Paired permutation requires argument 'subjects'!")
+            raise ValueError("Permutation of dependent groups requires argument 'subjects'!")
         subjects = np.asarray(subjects)
         sub_rows = [np.flatnonzero(subjects == sub) for sub in np.unique(subjects)]
     perms = []
     for i in range(n_perm):
         rng = np.random.default_rng(None if seed is None else seed + i)
-        if not paired:
+        if not dependent:
             # rng.permutation(groups) == groups[idx] for idx = rng.permutation(n); the rows
             # that carry the original labels in that order are argsort(idx)
             idx = rng.permutation(n)
@@ -121,7 +121,7 @@ class _FreedmanLane:
         Rows that take part in the group comparison (group label not NaN). Other rows enter
         the regressions (as in clean_y) but are never permuted.
     subjects : ndarray (n_keep,), optional
-        Subject IDs of the kept rows; adds subject indicators to the reduced model (paired).
+        Subject IDs of the kept rows; adds subject indicators to the reduced model (dependent).
 
     Notes
     -----
@@ -148,7 +148,7 @@ class _FreedmanLane:
         # positions among the kept rows that take part in the permutation
         self.perm_pos = np.flatnonzero(row_ok[self.keep_idx])
 
-        # reduced model: intercept + all nuisance columns (+ subject indicators, paired)
+        # reduced model: intercept + all nuisance columns (+ subject indicators, dependent)
         R = [np.ones((n_all, 1))] + [N for N, _ in self.steps]
         if subjects is not None:
             subjects = np.asarray(subjects)
@@ -217,7 +217,7 @@ class _FreedmanLane:
 
 
 def generate_group_nulls(Y_arr, groups, subjects, apply_transform, n_perm, seed, n_proc=1,
-                         paired=False, strategy="shuffle", fl=None, memmap_path=None,
+                         dependent=False, strategy="shuffle", fl=None, memmap_path=None,
                          desc="Null transformations", verbose=True):
     """Null cube (n_contrasts, n_perm, n_parcels) of a Y transform under group permutation.
 
@@ -228,7 +228,7 @@ def generate_group_nulls(Y_arr, groups, subjects, apply_transform, n_perm, seed,
     groups : ndarray (n_keep,)
         Dummy-coded group labels (0 = a, 1 = b).
     subjects : ndarray (n_keep,) or None
-        Numeric subject codes; required for paired designs (rows are matched by subject).
+        Numeric subject codes; required for dependent designs (rows are matched by subject).
     apply_transform : callable
         ``apply_transform(y=..., groups=..., subjects=...)`` -> (n_contrasts, n_parcels).
     fl : _FreedmanLane, optional
@@ -246,7 +246,7 @@ def generate_group_nulls(Y_arr, groups, subjects, apply_transform, n_perm, seed,
     if fl is None:
         group_perms = permute_groups(groups=groups, subjects=subjects, n_perm=n_perm,
                                      n_proc=n_proc, seed=seed, verbose=verbose,
-                                     paired=paired, strategy=strategy)
+                                     dependent=dependent, strategy=strategy)
         if n_perm == 1:
             group_perms = [group_perms]
 
@@ -259,8 +259,8 @@ def generate_group_nulls(Y_arr, groups, subjects, apply_transform, n_perm, seed,
                              "between-subject covariates: the Freedman-Lane permutation needs "
                              "free shuffling (strategy='shuffle').")
         pos = fl.perm_pos
-        sub_perms = _row_permutations(groups[pos], subjects[pos] if paired else None,
-                                      paired=paired, n_perm=n_perm, seed=seed)
+        sub_perms = _row_permutations(groups[pos], subjects[pos] if dependent else None,
+                                      dependent=dependent, n_perm=n_perm, seed=seed)
         row_perms = []
         for sp in sub_perms:
             pi = np.arange(len(groups))

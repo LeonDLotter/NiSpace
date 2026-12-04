@@ -183,7 +183,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
     The default (``signed=False``) takes the absolute value of the full-data and
     LOO stat before differencing. This is a no-op for mlr/dominance/pls/pcr/mi/slr
     (their stat -- R^2 or MI -- is already >= 0, no direction to speak of), but for
-    the correlation methods (pearson/spearman/partialpearson/partialspearman) it
+    the correlation methods (pearson/spearman) it
     makes the default homogeneous with the other methods: every method's default
     answers "does this region strengthen or weaken the association" without regard
     to direction. ``signed=True`` recovers the original directional delta for the
@@ -191,7 +191,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
     +1, negative toward -1, regardless of the sign of the observed correlation
     itself (a region can oppose the overall trend and still pull toward +1).
 
-    For pearson/spearman/partialpearson/partialspearman, both the full-data and
+    For pearson/spearman, both the full-data and
     LOO ``rho`` are Fisher-z-transformed (``numpy.arctanh``) before differencing
     whenever the original ``colocalize()`` call for this method used
     ``r_to_z=True`` (the default) -- so the reported delta is on the
@@ -205,7 +205,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
         A fitted NiSpace object that has already run ``colocalize()``.
     method : str, optional
         Colocalization method. Defaults to the last method used in ``nsp.colocalize()``.
-        Supported: pearson, spearman, partialpearson, partialspearman, mi, slr, mlr,
+        Supported: pearson, spearman, mi, slr, mlr,
         dominance, pls, pcr. Not supported: lasso, ridge, elasticnet (their
         colocalization closures capture a fixed-size CV split/regularization mask
         sized to the original number of regions, which would misalign against
@@ -214,13 +214,11 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
         Which colocalization stat to compute influence for. Defaults to the
         method's primary stat.
     engine : {"auto", "analytic", "bruteforce"}, default "auto"
-        "analytic" is only available for pearson/spearman/partialpearson/
-        partialspearman/mlr; "auto" picks it for those and falls back to
+        "analytic" is only available for pearson/spearman/mlr; "auto" picks it for those and falls back to
         "bruteforce" otherwise. "bruteforce" reruns colocalize() once per excluded
         region and can be slow for many regions -- a warning is logged above 1000.
     signed : bool, default False
-        See above. Only changes behavior for pearson/spearman/partialpearson/
-        partialspearman -- a no-op for every other supported method.
+        See above. Only changes behavior for pearson/spearman -- a no-op for every other supported method.
     X_reduction, Y_transform, xsea : see ``NiSpace.colocalize()``.
     regress_z, zy_matched : see ``NiSpace.colocalize()``. Must match the colocalize() call
         being explained so the same X/Y data (after ranking/Z-regression) is reproduced.
@@ -234,7 +232,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
         For methods that fit one joint model per Y-row (mlr/dominance/pls/pcr),
         the result is a single DataFrame (n_Y x n_regions); force_dict wraps it in a
         length-1 dict for a uniform return type. For per-predictor/per-set methods
-        (pearson/spearman/partialpearson/partialspearman/mi/slr, or any XSEA call),
+        (pearson/spearman/mi/slr, or any XSEA call),
         the result is always a dict of DataFrames keyed by X map / set label, since
         each X-Y pair (or set) has its own region-influence profile.
 
@@ -334,7 +332,7 @@ def regional_contribution(nsp, method=None, X_reduction=None, Y_transform=None, 
     Decompose a colocalization result into each region's own additive share of the
     reported correlation: ``contribution_i = zx_i * zy_i`` (population z-scores of
     whatever data is already in the pipeline at this point -- raw values for
-    pearson, ranks for spearman/partial*, matching colocalize()'s own convention).
+    pearson, ranks for spearman, matching colocalize()'s own convention).
     This is an exact decomposition, not an approximation or a perturbation --
     ``mean(contribution) == rho`` exactly. Requires ``nsp.colocalize()`` to have been run
     first with the same method (reuses its stored settings).
@@ -358,7 +356,7 @@ def regional_contribution(nsp, method=None, X_reduction=None, Y_transform=None, 
         A fitted NiSpace object that has already run ``colocalize()``.
     method : str, optional
         Colocalization method. Defaults to the last method used in ``nsp.colocalize()``.
-        Supported: pearson, spearman, partialpearson, partialspearman -- the 4
+        Supported: pearson, spearman (with or without Z regression) -- the
         methods with a genuinely bidirectional (signed) primary stat. Not
         supported for R^2/MI-based methods (mlr, dominance, pls, pcr, mi, slr),
         which have no "high/low" side to decompose into quadrants.
@@ -472,7 +470,7 @@ _LOCAL_GAUSSIAN_METHODS = _CONTRIBUTION_METHODS
 
 _LOCAL_UNSUPPORTED_METHODS = frozenset({"lasso", "ridge", "elasticnet"})
 _LOCAL_JOINT_METHODS = frozenset({"mlr", "dominance", "pls", "pcr"})
-# fast null path: pearson/spearman/partialpearson/partialspearman all reduce to a plain
+# fast null path: pearson/spearman all reduce to a plain
 # Pearson correlation on (optionally ranked, optionally Z-residualized) data -- literally
 # one shared branch in core/colocalize.py's _get_colocalize_fun. Reuses _CONTRIBUTION_METHODS
 # (regional_contribution()'s method set) rather than redefining the same 4 methods again.
@@ -657,7 +655,7 @@ def _local_null_fast_window(nb, X_arr, Y_arr, Z_full, null_data, null_side,
 
 def _local_null_fast(windows, X_arr, Y_arr, Z_full, null_data, null_side,
                      rank, regress_z, zy_matched, dtype, n_proc, verbose):
-    """Null recomputation for pearson/spearman/partialpearson/partialspearman -- one
+    """Null recomputation for pearson/spearman -- one
     vectorized ``_batched_corr()`` call per window covering all null draws at once,
     parallelized **across windows** (``n_proc``) -- windows are fully independent, the
     embarrassingly-parallel dimension here, unlike the null draws within one window
@@ -745,7 +743,7 @@ def _local_observed_window(nsp, nb, X, Y, Z_full, method, rank, regress_z, zy_ma
     each spawning their own n_proc sub-workers).
 
     Always requests ``r_to_z=True`` from the inner ``colocalize()`` call (a no-op for
-    every method except pearson/spearman/partialpearson/partialspearman, see
+    every method except pearson/spearman, see
     ``core/colocalize.py``'s ``_get_colocalize_fun``) so the observed statistic and the
     null draws (transformed the same way, see :func:`local_colocalization`) are always
     computed and compared/pooled on the variance-stabilized Fisher-z scale internally,
@@ -826,7 +824,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
         degrees of freedom are constant across ``fwhm_mm`` values -- a narrow kernel
         still concentrates weight on few regions, it's just not a hard cutoff; think of
         ``fwhm_mm`` as a smoother, not a df-free, version of ``radius``. Restricted to
-        ``method in {"pearson", "spearman", "partialpearson", "partialspearman"}``
+        ``method in {"pearson", "spearman"}``
         (raises ``ValueError`` otherwise) -- these are the only methods with a
         closed-form weighted correlation; this restriction is permanent, not a
         to-be-extended limitation. Not supported with ``xsea=True`` (raises
@@ -852,7 +850,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
         NiSpace supports (except lasso/ridge/elasticnet, excluded above) via one of two
         paths, chosen automatically:
 
-        - **Fast path** (``pearson``/``spearman``/``partialpearson``/``partialspearman``):
+        - **Fast path** (``pearson``/``spearman``):
           one vectorized correlation call per window covering every null draw at once.
         - **Slow path** (``mi``/``slr``/``mlr``/``dominance``/``pls``/``pcr``): no batched
           closed-form exists, so this reuses ``colocalize()``'s own per-method closure
@@ -889,8 +887,8 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
 
         For ``permute(what="groups")`` specifically, pooling is **not a free choice** --
         it's always forced to ``"mean"`` (a group-label-shuffle null answers one
-        aggregate question; per-row nulls under it are either degenerate for paired
-        transforms, or meaningless for unpaired multi-row ones -- same rationale
+        aggregate question; per-row nulls under it are either degenerate for dependent-groups
+        transforms, or meaningless for independent-groups multi-row ones -- same rationale
         ``permute()`` itself already enforces). Passing an incompatible ``pooled``
         here with an auto-detected/explicit ``groups`` null logs a warning and is
         overridden, exactly like passing an incompatible ``pooled_p`` to ``permute()``
@@ -902,7 +900,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
     r_to_z : bool, optional
         Whether the returned ``"stat"`` is Fisher-z-transformed (``numpy.arctanh``),
         matching :meth:`NiSpace.colocalize`'s own ``r_to_z`` default. Only meaningful
-        for ``method in {"pearson", "spearman", "partialpearson", "partialspearman"}``
+        for ``method in {"pearson", "spearman"}``
         (the 4 methods whose stat is ``"rho"``) -- a no-op for every other method, same
         as ``colocalize()`` itself. ``None`` (default) picks up whatever ``r_to_z`` the
         *original* ``colocalize()`` call for this method used (from
@@ -954,7 +952,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
           (n_Y x n_parcels) **always**, regardless of ``pooled`` -- the observed
           statistic is never pooled, only compared against a pooled null (see
           ``pooled`` above). A dict keyed by X-map label for per-predictor methods
-          (pearson/spearman/partialpearson/partialspearman/mi/slr), a single DataFrame
+          (pearson/spearman/mi/slr), a single DataFrame
           for joint-model methods (mlr/dominance/pls/pcr).
         - ``"p"`` : same column/key shape as ``"stat"``, or None -- raw uncorrected
           p-values, shape (n_Y x n_parcels), or (1 x n_parcels) indexed
@@ -1213,7 +1211,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
 
     ## null: recompute the same correlation for every precomputed null draw, re-slicing/
     ## reweighting the already-generated null maps rather than regenerating them.
-    ## Fast (batched, vectorized) path for pearson/spearman/partialpearson/partialspearman;
+    ## Fast (batched, vectorized) path for pearson/spearman;
     ## slow (per-draw closure reuse) path for mi/slr/mlr/dominance/pls/pcr; Gaussian-kernel
     ## path for fwhm_mm mode (always one of the 4 fast-path methods, see the fwhm_mm
     ## restriction above) -- see _local_null_fast()/_local_null_slow()/_local_null_gaussian()
@@ -1697,7 +1695,7 @@ def _axes_attribution(X, Y, A, spearman):
     """Observed r, partial r (all rows of A partialled jointly), loadings and R^2 on one parcel set.
 
     Spearman = rank X, Y and A, then Pearson on residuals -- the same convention as
-    ``colocalize("partialspearman")`` (ranks Z too, see _resolve_coloc_data).
+    ``colocalize("spearman")`` with Z regression (ranks Z too, see _resolve_coloc_data).
     """
     if spearman:
         X, Y, A = (rankdata(M, axis=1) for M in (X, Y, A))
@@ -1924,8 +1922,8 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
        (``x_components``, ``y_components``): the leading principal components of the X maps
        and of the Y rows.
     2. **Attribution**: every X-Y correlation before and after partialling each axis alone and
-       all axes jointly -- the same computation as ``colocalize("partialspearman"/
-       "partialpearson")`` with that axis as Z. A row is flagged when the correlation changes by
+       all axes jointly -- the same computation as ``colocalize("spearman"/"pearson")``
+       with that axis as Z. A row is flagged when the correlation changes by
        ``>= delta_threshold`` *and* both X and Y load on the axis (``|rho| >= loading_threshold``;
        joint row: R^2 of X and of Y on all axes ``>= loading_threshold**2``). Without the loading
        condition, an axis that only Y follows would flag every X map: partialling it inflates the
@@ -1952,7 +1950,7 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
         those parcels (``n_parcels`` column).
     method : {"spearman", "pearson"}, optional
         Default: Spearman if the last ``colocalize()`` ranked the data (spearman,
-        partialspearman, ``rank=True``), Pearson for pearson/partialpearson, else Spearman.
+        ``rank=True``), Pearson for pearson, else Spearman.
         The diagnostic is pairwise for every colocalization method; for joint models
         (mlr/dominance/pls/...) it shows which X maps share an axis with Y, not how the joint
         fit changes.
@@ -2025,7 +2023,7 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
     if method is None:
         last_kwargs = getattr(nsp, "_coloc_kwargs_by_method", {}).get(last_method, {}) \
             if last_method else {}
-        if last_method in ("pearson", "partialpearson") and not last_kwargs.get("rank", False):
+        if last_method == "pearson" and not last_kwargs.get("rank", False):
             method = "pearson"
         else:
             method = "spearman"

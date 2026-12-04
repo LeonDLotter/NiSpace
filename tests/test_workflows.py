@@ -122,7 +122,7 @@ def prefit_nispace_groups(rng):
 @pytest.fixture
 def prefit_nispace_groups_paired(rng):
     """2 X maps, individual-subject Y (8 matched subjects x 2 timepoints/
-    conditions) -- for group_colocalization(paired=True)."""
+    conditions) -- for group_colocalization(dependent=True)."""
     n_x, n_parcels, n_per_group = 2, 20, 8
     X = rng.normal(size=(n_x, n_parcels))
     Y_a = rng.normal(size=(n_per_group, n_parcels))
@@ -274,12 +274,32 @@ def test_group_colocalization_paired_end_to_end(prefit_nispace_groups_paired):
     nsp, design = prefit_nispace_groups_paired
     out = group_colocalization(
         y=list(range(design.shape[0])), design=design, nispace_object=nsp,
-        colocalization_method="pearson", paired=True,
+        colocalization_method="pearson", dependent=True,
         n_perm=200, seed=1, plot=False, verbose=False,
     )
     p = out.get_p_values()
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()
     assert list(out.get_colocalizations().index) == ["pairedcohen"]
+
+
+def test_group_colocalization_deprecated_paired_alias(prefit_nispace_groups_paired, caplog):
+    """#89: 'paired' was renamed to 'dependent'; the old name still works with a warning."""
+    import logging
+    nsp, design = prefit_nispace_groups_paired
+    with caplog.at_level(logging.WARNING, logger="nispace"):
+        out = group_colocalization(
+            y=list(range(design.shape[0])), design=design, nispace_object=nsp,
+            colocalization_method="pearson", paired=True,
+            n_perm=20, seed=1, plot=False, verbose=False,
+        )
+    assert "renamed to 'dependent'" in caplog.text
+    assert list(out.get_colocalizations().index) == ["pairedcohen"]
+    with pytest.raises(TypeError, match="not both"):
+        group_colocalization(
+            y=list(range(design.shape[0])), design=design, nispace_object=nsp,
+            colocalization_method="pearson", paired=True, dependent=True,
+            n_perm=0, plot=False, verbose=False,
+        )
 
 
 def test_group_colocalization_group_labels_set_direction(rng):
@@ -827,7 +847,7 @@ def test_group_colocalization_covariates_freedman_lane_shared_with_compare(rng, 
 def test_group_colocalization_paired_integer_subjects_are_categorical(rng):
     nsp, design = _covariate_design_data(rng, paired=True)
     nsp = group_colocalization(
-        y=list(range(16)), design=design, nispace_object=nsp, paired=True,
+        y=list(range(16)), design=design, nispace_object=nsp, dependent=True,
         comparison_method="pairedcohen(post,pre)", colocalization_method="pearson",
         n_perm=20, seed=1, plot=False, plot_design_between=False, verbose=False,
     )

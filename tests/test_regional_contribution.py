@@ -4,10 +4,10 @@ labels, XSEA, and the full NiSpace workflow.
 The core correctness invariant (mirrored throughout): mean(contribution) ==
 rho exactly, for whatever data is actually being correlated (raw values for
 pearson, ranks for spearman, Z-residualized -- and for spearman, also
-Z-ranked -- for partial*). This doubles as a regression guard for the two
+Z-ranked -- with Z regression). This doubles as a regression guard for the two
 _rank_regress/Z-handling bugs fixed alongside this feature (see
 test_rank_regress.py, test_colocalize.py) -- either bug reappearing would
-break this equality for partialpearson/partialspearman specifically.
+break this equality for pearson/spearman with Z regression specifically.
 """
 
 import numpy as np
@@ -217,7 +217,7 @@ def test_full_workflow_pooled_quadrant_raises(synthetic_nispace):
                                           verbose=False)
 
 
-def test_full_workflow_partialspearman_with_z_matches_standard_formula(rng):
+def test_full_workflow_spearman_with_z_matches_standard_formula(rng):
     """Regression guard: if either _rank_regress bug (rank silently discarded
     when regress also applies; Z not ranked for partial spearman) reappears,
     mean(contribution) would stop matching the standard partial-Spearman
@@ -235,8 +235,8 @@ def test_full_workflow_partialspearman_with_z_matches_standard_formula(rng):
     nsp = NiSpace(x=x_df, y=y_df, z=z_df, parcellation=None, standardize=False,
                  n_proc=1, verbose=False)
     nsp.fit()
-    nsp.colocalize(method="partialspearman", verbose=False)
-    contrib = diagnostics.regional_contribution(nsp, method="partialspearman", verbose=False)
+    nsp.colocalize(method="spearman", verbose=False)
+    contrib = diagnostics.regional_contribution(nsp, method="spearman", verbose=False)
     mean_contrib = contrib["x0"].iloc[0].mean()
 
     rx, ry, rz = rankdata(x), rankdata(y), rankdata(z)

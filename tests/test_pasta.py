@@ -223,12 +223,13 @@ def test_multiple_y_not_pooled(data):
     pd.testing.assert_frame_equal(nsp.get_p_values(), p)
 
 
-@pytest.mark.parametrize("method", ["partialpearson", "mlr"])
-def test_unsupported_methods_raise(data, method):
+@pytest.mark.parametrize("method, with_z, match", [("pearson", True, "Z regressed out"),
+                                                   ("mlr", False, "pearson")])
+def test_unsupported_methods_raise(data, method, with_z, match):
     X, Y, coords, _ = data
-    kw = dict(z=X.iloc[:1] * 0.5 + 1) if method.startswith("partial") else {}
+    kw = dict(z=X.iloc[:1] * 0.5 + 1) if with_z else {}
     nsp = _nsp(X.iloc[1:], Y, method, **kw)
-    with pytest.raises(ValueError, match="pearson"):
+    with pytest.raises(ValueError, match=match):
         _pasta_p(nsp, coords)
 
 

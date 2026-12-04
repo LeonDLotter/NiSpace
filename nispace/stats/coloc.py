@@ -316,12 +316,11 @@ def partialpearson(x, y, z):
 
     Notes
     -----
-    Not on NiSpace's live `colocalize()` code path: `method="partialpearson"`
-    there residualizes X/Y against Z with NaN handling
+    Not on NiSpace's live `colocalize()` code path: `method="pearson"` with Z
+    regression there residualizes X/Y against Z with NaN handling
     (`core/colocalize.py`'s `_rank_regress` -> `residuals_nan`), then
     correlates the residuals with plain `pearson` -- the same computation.
-    Imported into `api.py`'s namespace but not called there either --
-    provided as a standalone utility.
+    Provided as a standalone utility.
     """
 
     n = x.shape[0]

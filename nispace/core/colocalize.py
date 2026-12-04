@@ -17,8 +17,8 @@ def _zero_explained_rows(resid, arr):
     Their residuals are rounding noise, not data: correlating them gives arbitrary values (or a
     spurious r = 1 between two such maps). As constants, correlations with them are NaN.
     """
-    # relative residual norm below which only rounding noise is left (as in partialpearson for
-    # float64; float32 rounding noise is larger)
+    # relative residual norm below which only rounding noise is left (as in stats.coloc.partialpearson
+    # for float64; float32 rounding noise is larger)
     tol = max(1e-10, np.finfo(resid.dtype).eps * 1e3) ** 2
     ss_in = np.nansum((arr - np.nanmean(arr, axis=1, keepdims=True)) ** 2, axis=1)
     ss_res = np.nansum(resid ** 2, axis=1)
@@ -51,8 +51,8 @@ def _rank_regress(arr, rank, regress, z=None, zy_matched=False, n_proc=1, verbos
         if regress:
             # NOTE: must residualize arr_out (possibly already ranked above), not the
             # original arr -- using `arr` here silently discarded the rank2d() result
-            # whenever both rank and regress applied (e.g. partialspearman with Z),
-            # making it compute exactly what partialpearson computes instead.
+            # whenever both rank and regress applied (spearman with Z regression),
+            # making it compute partial Pearson instead.
             arr_out = regress_z_fun(arr_out, z, zy_matched)
             
     # case 2: arr is list, e.g., X or Y null arrays
@@ -177,14 +177,25 @@ def _check_predictor_count(method, n_predictors, n_obs,
             )
 
 
+def _check_coloc_method(method):
+    """Raise for colocalization methods that do not exist. The removed partial methods get a
+    message naming the replacement."""
+    if isinstance(method, str) and method.startswith("partial"):
+        base = method[len("partial"):]
+        lgr.critical_raise(
+            f"Method '{method}' was removed in NiSpace 0.1.0. For a partial correlation, pass Z "
+            f"(NiSpace(z=...)) and use '{base}': colocalize() regresses Z from X and Y by "
+            "default (regress_z=True). Plots mark the Z regression.", ValueError)
+    if method not in _COLOC_METHODS:
+        lgr.critical_raise(f"Colocalization method '{method}' not defined! Supported: "
+                           f"{', '.join(_COLOC_METHODS)}.", ValueError)
+
+
 def _get_coloc_stats(method, permuted_only=False, drop_optional=False):
-    
-    if method in _COLOC_METHODS:
-        stats = _COLOC_METHODS[method].copy()
-    else:
-        lgr.critical_raise(f"Method {method} not defined!", 
-                           ValueError)
-        
+
+    _check_coloc_method(method)
+    stats = _COLOC_METHODS[method].copy()
+
     if permuted_only:
         stats = [stat for stat in stats if stat in _COLOC_METHODS_PERM[method]]
         
@@ -209,7 +220,7 @@ def _get_colocalize_fun(method,
     # (stats.coloc.rerank_dropped). Pairs with matching NaN patterns skip it.
 
     ## case pearson / spearman
-    if method in ["pearson", "spearman", "partialpearson", "partialspearman"]:
+    if method in ["pearson", "spearman"]:
 
         def _y_colocalize(X, y, weights=None):
             # one compiled loop over x (atlases/predictors), pairwise-complete parcels
@@ -388,7 +399,7 @@ def _get_colocalize_fun(method,
         # get_within_region_correlations_omnibus()'s established precedent of only
         # correcting the signed mean ("rho"), not the abs-magnitude variants.
         _rho_needs_z_fix = (
-            method in ("pearson", "spearman", "partialpearson", "partialspearman")
+            method in ("pearson", "spearman")
             and not r_to_z
         )
         if xsea_method == "mean":

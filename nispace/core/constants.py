@@ -10,8 +10,6 @@ _NULL_DEFAULT_CX_VOL   = "moran"             # cortex-only, MNI-only
 _COLOC_METHODS = {
     "pearson": ["rho"],
     "spearman": ["rho"],
-    "partialpearson": ["rho"],
-    "partialspearman": ["rho"],
     "mi": ["mi"],
     "slr": ["r2"],
     "mlr": ["r2", "beta", "intercept", "individual"],
@@ -25,8 +23,6 @@ _COLOC_METHODS = {
 _COLOC_METHODS_PERM = {
     "pearson": ["rho"],
     "spearman": ["rho"],
-    "partialpearson": ["rho"],
-    "partialspearman": ["rho"],
     "mi": ["mi"],
     "slr": ["r2"],
     "mlr": ["r2", "beta", "individual"],
@@ -49,8 +45,6 @@ _COLOC_METHODS_1D = {
 _COLOC_METHODS_DROPOPT = {
     "pearson": ["rho"],
     "spearman": ["rho"],
-    "partialpearson": ["rho"],
-    "partialspearman": ["rho"],
     "mi": ["mi"],
     "slr": ["r2"],
     "mlr": ["r2", "beta"],
@@ -65,13 +59,11 @@ _COLOC_METHODS_DROPOPT = {
 # with other X rows) and can therefore be aggregated post-hoc (e.g. for XSEA) from
 # precomputed per-row values -- as opposed to mlr/dominance/pls/pcr/lasso/ridge/
 # elasticnet, which fit one joint model over all X rows together
-_COLOC_METHODS_UNIVARIATE = {"pearson", "spearman", "partialpearson", "partialspearman", "mi", "slr"}
+_COLOC_METHODS_UNIVARIATE = {"pearson", "spearman", "mi", "slr"}
 
 _P_TAILS = {
     "pearson": {"rho": "two"},
     "spearman": {"rho": "two"},
-    "partialpearson": {"rho": "two"},
-    "partialspearman": {"rho": "two"},
     "mi": {"mi": "upper"},
     "slr": {"r2": "upper"},
     "mlr": {"r2": "upper", "beta": "two", "individual": "upper"},

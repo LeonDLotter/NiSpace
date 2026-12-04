@@ -533,8 +533,8 @@ def _get_correct_mc_method(mc_method):
 # ── permutation mode settings: pooled_p is forced by mode, not a free choice ──────
 # "groups" answers one fixed research question (group-level difference), so
 # pooled_p can't meaningfully vary within it -- per-row nulls under group-label
-# permutation are either degenerate (paired transforms -- each row's null is just
-# ±the observed value) or, for unpaired multi-row transforms, don't carry
+# permutation are either degenerate (dependent-groups transforms -- each row's null is just
+# ±the observed value) or, for independent-groups multi-row transforms, don't carry
 # subject-specific information the way a per-subject label suggests (an attempt to
 # build a genuine per-subject mode via reference-pool resampling was tried and
 # abandoned -- see memory "reference_permutation_abandoned").
