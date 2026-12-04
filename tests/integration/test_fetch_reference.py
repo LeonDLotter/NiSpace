@@ -105,3 +105,28 @@ def test_fetch_reference_accepts_combined_parcellation_object(monkeypatch):
 
     pd.testing.assert_frame_equal(df_obj, df_str)
     assert not any("deprecated naming" in w for w in warnings)
+
+
+def test_fetch_reference_prints_a_citation_row_per_map(capsys):
+    df, meta = fetch_reference("pet", collection="OnePerTarget", parcellation="Yan100",
+                               return_metadata=True, print_references=True)
+    out = capsys.readouterr().out
+    assert len(meta) == len(df) > 0
+    for doi in meta["doi"].dropna():
+        for d in str(doi).split(";"):
+            d = d.strip()
+            assert (d if d.startswith("http") else f"https://doi.org/{d}") in out
+    for tracer in meta["tracer"].dropna():
+        assert str(tracer) in out
+
+
+def test_fetch_example_and_fetch_plot():
+    from nispace.datasets import example_lib, fetch_example, fetch_plot
+    example = next(iter(example_lib))
+    df = fetch_example(example, parcellation="Yan100", verbose=False)
+    assert isinstance(df, pd.DataFrame) and df.shape[1] == 100 and len(df) > 0
+    df2 = fetch_example(example, parcellation="Yan100+TianS1", verbose=False)
+    assert df2.shape[1] == 100 + 16
+    for name, kind in [("Yan100", None), ("pet", "reference")]:
+        path = fetch_plot(name, kind=kind, verbose=False)
+        assert path.suffix == ".png" and path.stat().st_size > 0

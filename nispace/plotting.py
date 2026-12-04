@@ -1304,6 +1304,30 @@ def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", repl
     template's vertex count, it is used as-is. If `data` is omitted, the
     parcellation's own parcel indices are plotted. Thin wrapper around
     `nilearn.plotting.view_surf`; `**kwargs` are forwarded to it.
+
+    Parameters
+    ----------
+    data : array-like, optional
+        One value per parcel of `hemi` (requires `parcellation`) or per template vertex.
+    parcellation : str, optional
+        Name of a library parcellation with a surface version in `template`'s space.
+    hemi : {"L", "R"}, default "L"
+        Hemisphere to show.
+    template : str, default "fsaverage"
+        Surface template space (``"fsaverage"`` or ``"fsLR"``).
+    replace_nan : float or False, default 0
+        Value for NaN data and, with a parcellation, for the medial wall; ``False`` keeps NaN.
+    template_kwargs, parcellation_kwargs : dict, optional
+        Passed to :func:`~nispace.datasets.fetch_template` /
+        :func:`~nispace.datasets.fetch_parcellation`.
+    verbose : bool, default False
+        Print progress messages.
+    **kwargs
+        Passed to ``nilearn.plotting.view_surf`` (default ``cmap="RdBu_r"``).
+
+    Returns
+    -------
+    nilearn.plotting.html_surface.SurfaceView
     """
     set_log(lgr, verbose)
     
@@ -1322,14 +1346,16 @@ def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", repl
         space = template
         template = fetch_template(template, hemi=hemi, **template_kwargs, verbose=verbose)
         template = images.load_gifti(template)
-        template_arr = template.agg_data()
+        template_arr = template.agg_data()  # (coordinates, faces)
+        n_vertices = template_arr[0].shape[0]
         
     # parcellation
     if parcellation is not None:
         if not isinstance(parcellation, str):
             raise NotImplementedError(f"For now, parcellation must be a string: {list(parcellation_lib.keys())}")
         else:
-            parc_obj = fetch_parcellation(parcellation, space=space, **parcellation_kwargs)
+            parc_obj = fetch_parcellation(parcellation, space=space,
+                                          **{"verbose": verbose} | parcellation_kwargs)
             parc = parc_obj.get_image()
             labels = list(parc_obj.get_labels())
             parc_arr = parc[0 if hemi == "L" else 1].agg_data()
@@ -1346,20 +1372,21 @@ def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", repl
         raise ValueError(f"Data must be a 1D array, not {data.ndim}D")
     
     # check dimensions
-    if len(data) == len(template_arr):
-        data_arr = data     
-    elif "parc_arr" in locals():
+    if len(data) == n_vertices:
+        data_arr = data.astype(float)
+    elif parcellation is not None:
         if len(data) == len(labels):
-            data_arr = vect_to_vol_arr(data, parc_arr, np.trim_zeros(np.unique(parc_arr)))
-            # replace nan
-            if replace_nan is not False:
-                data_arr = np.nan_to_num(data_arr, replace_nan)
-            
+            data_arr = vect_to_vol_arr(data.astype(float), parc_arr,
+                                       np.trim_zeros(np.unique(parc_arr)), np.nan)
         else:
-            raise ValueError(f"Data length ({len(data)}) must match number of parcels ({len(labels)})")
+            raise ValueError(f"Data length ({len(data)}) must match the number of parcels "
+                             f"({len(labels)}) or of template vertices ({n_vertices}).")
     else:
-        raise ValueError("Data must match either the shape of the template or the number of parcels"
-                         f"template: {template_arr.shape}, data: {data_arr.shape}")
+        raise ValueError(f"Data length ({len(data)}) must match the number of template "
+                         f"vertices ({n_vertices}), or pass a parcellation.")
+    # replace nan
+    if replace_nan is not False:
+        data_arr = np.nan_to_num(data_arr, nan=replace_nan)
     
     # plot
     return view_surf_nilearn(surf_map=data_arr, surf_mesh=template_arr, **{"cmap": "RdBu_r"} | kwargs)
@@ -1544,6 +1571,32 @@ def _drawn_top(fig, ax):
             if np.isfinite(bb.y1):
                 tops.append(to_fig.transform((0, bb.y1))[1])
     return max(tops) if tops else None
+
+
+def _darken_surface_bg(bg, faces, darkness):
+    """Rescale a surface background map (e.g. sulcal depth) so that nilearn's
+    ``plot_surf`` shades it as nilearn < 0.13 did with ``darkness``.
+
+    nilearn averages the background per face, min-max scales the face values to
+    [0, 1] if they leave that range, and maps them with ``gray_r`` (0 = white,
+    1 = black). nilearn < 0.13 then multiplied the scaled values by ``darkness``.
+    Scaling the vertex values linearly with the face range and multiplying by
+    ``darkness`` gives exactly these face values, which stay within [0, 1], so
+    nilearn >= 0.13 leaves them unchanged.
+    """
+    if darkness is None or bg is None:
+        return bg
+    bg = np.asarray(bg, dtype=float)
+    face_vals = bg[faces].mean(axis=1)
+    fmin, fmax = np.nanmin(face_vals), np.nanmax(face_vals)
+    if (fmin < 0 or fmax > 1) and fmax > fmin:
+        bg = (bg - fmin) / (fmax - fmin)
+        # rounding can leave a face mean at -1e-17 or 1 + 1e-16, and nilearn would
+        # then rescale again, undoing darkness: remove these rounding errors
+        face_vals = bg[faces].mean(axis=1)
+        bg = bg - min(np.nanmin(face_vals), 0)
+        bg = bg / max(np.nanmax(bg[faces].mean(axis=1)), 1)
+    return bg * darkness
 
 
 def _render_surf_row(ax, fig, vert_lh, vert_rh, parc_arr_lh, parc_arr_rh,
@@ -1800,6 +1853,7 @@ def brainplot(
     plot_contours=False,
     zoom=None,
     bg_on_data=True,
+    darkness=0.7,
     dim="auto",
     threshold="auto",
     alpha=0.8,
@@ -1884,6 +1938,11 @@ def brainplot(
         surface plots and ``1.0`` for glass/slice (no zoom).
     bg_on_data : bool
         Overlay sulcal shading on top of the statistical map.
+    darkness : float or None, optional
+        Darkness of the sulcal shading in surface plots, from 0 (white, no shading)
+        to 1 (sulci black). Default 0.7, the look of nilearn < 0.13. ``None``
+        uses nilearn's current default, which corresponds to 1. Has no effect on
+        glass and slice plots (see ``dim`` for slice plots).
     dim : float or "auto"
         Dimming factor for the anatomical background in slice plots.
         Roughly −2 (more contrast) to +2 (dimmer). Default ``"auto"``.
@@ -1958,7 +2017,8 @@ def brainplot(
     fig : matplotlib.Figure, optional
         Existing figure to draw into.
     axes : list of matplotlib.Axes, optional
-        Axes to draw into (must match layout when fig is provided).
+        Axes to draw into, one per map (must match the layout). Without *fig*, the
+        figure of the first axes is used.
     title_kwargs : dict, optional
         Extra keyword arguments passed to ``fig.text()`` for the title.
         Standard matplotlib text params (``fontsize``, ``color``, etc.) are
@@ -2132,6 +2192,11 @@ def brainplot(
         len(parcellation._labels) - parcellation._get_sc_n_parcels()
         if _parc_is_combined and _img_mode is None else None
     )
+
+    if darkness is not None and (isinstance(darkness, bool)
+                                 or not isinstance(darkness, (int, float, np.number))
+                                 or not 0 <= darkness <= 1):
+        raise ValueError(f"'darkness' must be a number between 0 and 1, or None; got {darkness!r}.")
 
     # -- validate kind and auto-detect for image input --
     _zoom_user_set = zoom is not None
@@ -2410,6 +2475,10 @@ def brainplot(
                 parc_arr_lh = parc_img[0].agg_data()
                 parc_arr_rh = parc_img[1].agg_data()
 
+        if bg_data is not None:
+            bg_data = tuple(_darken_surface_bg(bg, surf.agg_data()[1], darkness)
+                            for bg, surf in zip(bg_data, surf_geom))
+
     # -- load volume assets --
     mni_nii = bg_img_nii = None
 
@@ -2577,9 +2646,9 @@ def brainplot(
             _h = n_rows_grid * (1.8 + _title_h)
         figsize = (_w, _h + _cbar_h)
 
-    if fig is not None and axes is not None:
+    if axes is not None:
         # caller provides their own layout — normalise to flat list
-        _axes_flat = np.asarray(axes).flatten().tolist()
+        _axes_flat = np.asarray(axes, dtype=object).flatten().tolist()
         _n_expected = n_rows_grid * n_cols_grid
         if len(_axes_flat) != _n_expected:
             raise ValueError(
@@ -2588,7 +2657,9 @@ def brainplot(
             )
         if not all(isinstance(a, mpl.axes.Axes) for a in _axes_flat):
             raise TypeError("All elements of 'axes' must be matplotlib Axes instances.")
-        _axes_arr = np.array(_axes_flat).reshape(n_rows_grid, n_cols_grid)
+        if fig is None:
+            fig = _axes_flat[0].figure
+        _axes_arr = np.array(_axes_flat, dtype=object).reshape(n_rows_grid, n_cols_grid)
         _own_fig  = False
     elif fig is not None and axes is None:
         # caller provided fig only — create axes inside it

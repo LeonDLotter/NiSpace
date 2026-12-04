@@ -172,6 +172,98 @@ def fake_parcellation(fake_parc_data):
                                   name="fake", verbose=False)
 
 
+def _icosphere(n_sub=3, radius=100.0):
+    """Vertices and faces of a subdivided icosahedron (n_sub=3: 642 vertices)."""
+    t = (1 + 5 ** 0.5) / 2
+    v = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t),
+         (0, 1, -t), (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    faces = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4),
+             (11, 10, 2), (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8),
+             (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    verts = [np.array(p, float) / np.linalg.norm(p) for p in v]
+    for _ in range(n_sub):
+        cache, new_faces = {}, []
+
+        def mid(a, b):
+            key = (min(a, b), max(a, b))
+            if key not in cache:
+                m = verts[a] + verts[b]
+                verts.append(m / np.linalg.norm(m))
+                cache[key] = len(verts) - 1
+            return cache[key]
+
+        for a, b, c in faces:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            new_faces += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        faces = new_faces
+    return (np.array(verts) * radius).astype(np.float32), np.array(faces, dtype=np.int32)
+
+
+def make_fake_surface_parcellation(n_sub=3, n_az=4, n_el=3):
+    """Small synthetic bilateral surface parcellation on icospheres (offline spin tests).
+
+    Each hemisphere is a radius-100 icosphere (642 vertices at ``n_sub=3``) used as both
+    sphere and surface. The left "medial wall" is the cap ``x > 75`` (label 0, "unknown");
+    the rest is split into ``n_az * n_el`` parcels (12 by default, ~45 vertices each). The
+    right hemisphere is the exact mirror image (x -> -x), with labels continuing from the
+    left (13..24), as in NiSpace's library GIfTIs.
+
+    Returns
+    -------
+    parc : (lh, rh) label GiftiImages
+    atlas : dict as returned by ``nispace.nulls._get_surface_atlas``: ``"pial"``,
+        ``"sphere"`` and ``"medial"`` (1 = cortex) ``_SurfPair``s of GiftiImages
+    labels : list of str, ``hemi-L_p{i}`` / ``hemi-R_p{i}``
+    """
+    import nibabel as nib
+    from nispace.nulls import _SurfPair
+
+    def surf_gii(verts, faces):
+        return nib.GiftiImage(darrays=[
+            nib.gifti.GiftiDataArray(verts, intent="NIFTI_INTENT_POINTSET",
+                                     datatype="NIFTI_TYPE_FLOAT32"),
+            nib.gifti.GiftiDataArray(faces, intent="NIFTI_INTENT_TRIANGLE",
+                                     datatype="NIFTI_TYPE_INT32")])
+
+    def label_gii(lab, names):
+        img = nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(
+            lab.astype(np.int32), intent="NIFTI_INTENT_LABEL", datatype="NIFTI_TYPE_INT32")])
+        for k, nm in names.items():
+            gl = nib.gifti.GiftiLabel(key=int(k))
+            gl.label = nm
+            img.labeltable.labels.append(gl)
+        return img
+
+    verts, faces = _icosphere(n_sub)
+    x, y, z = verts.T / 100
+    medial = x > 0.75
+    az = np.digitize(np.arctan2(z, y), np.linspace(-np.pi, np.pi, n_az + 1)[1:-1])
+    el = np.digitize(x, np.quantile(x[~medial], np.linspace(0, 1, n_el + 1)[1:-1]))
+    n = n_az * n_el
+    lab_lh = 1 + az * n_el + el
+    lab_lh[medial] = 0
+    lab_rh = np.where(lab_lh > 0, lab_lh + n, 0)
+    parc = (label_gii(lab_lh, {0: "unknown", **{i + 1: f"L_p{i}" for i in range(n)}}),
+            label_gii(lab_rh, {0: "unknown", **{i + 1 + n: f"R_p{i}" for i in range(n)}}))
+    surf = _SurfPair(surf_gii(verts, faces),
+                     surf_gii(verts * np.array([-1, 1, 1], np.float32), faces[:, ::-1].copy()))
+    med = label_gii((~medial).astype(int), {0: "medial", 1: "cortex"})
+    atlas = {"pial": surf, "sphere": surf, "medial": _SurfPair(med, med)}
+    labels = [f"hemi-L_p{i}" for i in range(n)] + [f"hemi-R_p{i}" for i in range(n)]
+    return parc, atlas, labels
+
+
+@pytest.fixture
+def fake_surface(monkeypatch):
+    """``(parc, atlas, labels)`` from :func:`make_fake_surface_parcellation`, with
+    ``nispace.nulls._get_surface_atlas`` patched to return the fake spheres (so spin
+    generation and surface distance matrices run offline)."""
+    import nispace.nulls as nl
+    parc, atlas, labels = make_fake_surface_parcellation()
+    monkeypatch.setattr(nl, "_get_surface_atlas", lambda space, density: (atlas, "pial"))
+    return parc, atlas, labels
+
+
 def add_mismatched_nans(X, Y):
     """Copies of X/Y with different NaN patterns per map (none at parcel 0, the
     toy_regression outlier). With mismatched NaNs, a correct pairwise analysis

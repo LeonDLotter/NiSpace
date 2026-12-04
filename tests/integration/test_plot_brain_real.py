@@ -92,3 +92,38 @@ def test_brainplot_title_y_override_keeps_axes_relative_placement():
     title = [t for t in fig.texts if t.get_text() == "gm"][0]
     pos = axes[0].get_position()
     assert title.get_position()[1] == pytest.approx(pos.y0 + 1.1 * pos.height)
+
+
+def test_view_surf_parcel_and_vertex_data(monkeypatch):
+    import numpy as np
+    import nispace.plotting as npl
+    from neuromaps.images import load_gifti
+    from nispace.datasets import fetch_parcellation, fetch_template
+
+    captured = {}
+
+    def fake_view(surf_map, surf_mesh, **kw):
+        captured.update(surf_map=surf_map, surf_mesh=surf_mesh, kw=kw)
+        return "view"
+
+    monkeypatch.setattr(npl, "view_surf_nilearn", fake_view)
+    parc = fetch_parcellation("Yan100", space="fsaverage", verbose=False)
+    lab_r = parc.get_image()[1].agg_data()
+    ids_r = np.trim_zeros(np.unique(lab_r))
+    data = np.arange(len(ids_r), dtype=float) + 1
+    data[3] = np.nan
+
+    assert npl.view_surf(data, parcellation="Yan100", hemi="R", replace_nan=-5) == "view"
+    vmap = captured["surf_map"]
+    for i, pid in enumerate(ids_r):
+        assert np.all(vmap[lab_r == pid] == (-5 if i == 3 else data[i]))
+    assert np.all(vmap[lab_r == 0] == -5)  # medial wall
+    assert captured["kw"] == {"cmap": "RdBu_r"}
+
+    n_vert = load_gifti(fetch_template("fsaverage", hemi="L", verbose=False)).agg_data()[0].shape[0]
+    vert = np.random.default_rng(0).normal(size=n_vert)
+    npl.view_surf(vert, hemi="L", cmap="viridis")
+    np.testing.assert_array_equal(captured["surf_map"], vert)
+    assert captured["kw"] == {"cmap": "viridis"}
+    with pytest.raises(ValueError, match="number of template vertices"):
+        npl.view_surf(vert[:10], hemi="L")

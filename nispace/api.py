@@ -1504,6 +1504,11 @@ class NiSpace:
         apply_transform, dependent = _get_transform_fun(transform_ab, return_df=True,
                                                         return_dependent=True, dtype=self._dtype,
                                                         ignore_nan_warnings=True)
+        if groups_nonan_dummy is None and {"a", "b"} & set(_parse_transform_formula(transform_ab)[3]):
+            lgr.critical_raise(
+                f"Transform '{transform}' compares groups a and b, but no 'groups' were given"
+                + (" (and no transform_y() call has set them)." if Y_name == "Z" else "."),
+                ValueError)
         # small-sample warnings for reference-group-normed transforms
         if any(t in transform_ab for t in ("rzscore", "rzscores", "centile", "centiles")):
             # reference = last formula argument: b in zscore(a,b), a in zscore(b,a) and zscore(a)

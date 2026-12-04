@@ -105,3 +105,8 @@ addopts = "-m 'not integration'"
 [tool.coverage.run]
 source = ["nispace"]
 omit = ["nispace/_version.py"]
+
+[tool.coverage.report]
+# numba-compiled functions run as machine code that coverage cannot trace; they are tested
+# against reference implementations (scipy etc.) but would count as never run
+exclude_also = ["@njit"]
