@@ -259,7 +259,7 @@ def test_default_axes_and_return_keys(rng):
 
 def test_set_indexed_x_checked_per_map(rng):
     """Collections return X with a (set, map) index even without XSEA (e.g. fetch_reference(
-    "pet", collection="UniqueTracers")). Regression: shared_axes() used to refuse such X; maps
+    "pet", collection="OnePerTarget-Sets")). Regression: shared_axes() used to refuse such X; maps
     are now checked individually, once even when listed in several sets."""
     x, y = rng.normal(size=(3, N_DK)), rng.normal(size=(1, N_DK))
     names = ["m0", "m1", "m2"]

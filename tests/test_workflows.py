@@ -790,6 +790,17 @@ def test_explicit_x_collection_wins(monkeypatch, _mock_pet_defaults):
     assert _fetch_x_kwargs_seen(monkeypatch, xsea, x_collection="Mine")["collection"] == "Mine"
 
 
+def test_pet_library_defaults():
+    """0.1.0: PET defaults are OnePerTarget (flat) / OnePerTarget-Sets; legacy collections
+    (UniqueTracers, UniqueTracerSets, AllTargetSets) are gone."""
+    from nispace.datasets import reference_lib
+    pet = reference_lib["pet"]
+    assert pet["default_collection"] == "OnePerTarget"
+    assert pet["default_set_collection"] == "OnePerTarget-Sets"
+    assert {"OnePerTarget", "OnePerTarget-Sets"} <= set(pet["collection"])
+    assert not {"UniqueTracers", "UniqueTracerSets", "AllTargetSets"} & set(pet["collection"])
+
+
 def test_group_colocalization_memmap_path(rng, tmp_path):
     n_x, n_parcels, n_per_group = 2, 20, 8
     X = rng.normal(size=(n_x, n_parcels))
