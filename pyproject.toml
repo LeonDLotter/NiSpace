@@ -55,6 +55,7 @@ opt = [
 data = [
     "abagen>=0.1.3",  # unmaintained; nispace-data/src/abagen_compat.py patches it for current pandas/numpy
     "nimare",
+    "openpyxl>=3.1.0",  # pandas.read_excel in nispace-data/src/prep3_07_ref_mrna.py
     "pyreadr",
     "pyyaml",
     "nitransforms>=24.0.0",
