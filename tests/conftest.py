@@ -199,6 +199,13 @@ def _icosphere(n_sub=3, radius=100.0):
     return (np.array(verts) * radius).astype(np.float32), np.array(faces, dtype=np.int32)
 
 
+@pytest.fixture
+def icosphere():
+    """The mesh builder :func:`_icosphere` (``icosphere(n_sub, radius)`` -> vertices, faces).
+    A fixture because test modules cannot import from conftest (``tests`` is no package)."""
+    return _icosphere
+
+
 def make_fake_surface_parcellation(n_sub=3, n_az=4, n_el=3):
     """Small synthetic bilateral surface parcellation on icospheres (offline spin tests).
 

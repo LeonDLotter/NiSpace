@@ -16,7 +16,6 @@ from nilearn.plotting.surface._matplotlib_backend import _compute_facecolors
 
 import nispace.plotting as npl
 from nispace.plotting import _darken_surface_bg, brainplot
-from tests.conftest import _icosphere
 
 
 @pytest.fixture(autouse=True)
@@ -26,8 +25,8 @@ def _close():
 
 
 @pytest.fixture
-def mesh():
-    coords, faces = _icosphere(n_sub=2)
+def mesh(icosphere):
+    coords, faces = icosphere(n_sub=2)
     sulc = coords[:, 0] / 10 + np.sin(coords[:, 1] / 15)  # range about -11 to 11
     return coords, faces, sulc
 
