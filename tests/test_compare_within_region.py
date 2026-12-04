@@ -215,7 +215,7 @@ def test_standardize_y_warns(rng, caplog):
 
 def test_unknown_kwarg_raises(unpaired):
     nsp, _, _ = unpaired
-    with pytest.raises(TypeError, match="Unknown"):
+    with pytest.raises(TypeError, match="unexpected keyword"):
         nsp.compare_within_region(n_perm=10, mc_method="fdr_bh", verbose=False)
 
 

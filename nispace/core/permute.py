@@ -30,9 +30,32 @@ def _null_maps_n_perm(null_maps):
     return min(np.shape(v)[0] for v in null_maps.values())
 
 
+# permute(maps_*) keys that are not null-generation options (cache bookkeeping, inputs)
+_MAPS_INTERNAL_KEYS = frozenset({"nispace_nulls", "use_existing", "null_maps", "null_method",
+                                 "spin_mat", "parc_name", "memmap_path"})
+# permute(maps_*) keys accepted besides the null method's own options (nulls._null_method_options)
+_PERMUTE_MAPS_OPTIONS = frozenset({"use_existing", "spin_mat", "centroids", "parc_resample",
+                                   "lr_mirror_dist_mat", "split_hemi"})
+_NULL_GEN_DEFAULTS = {"centroids": False, "parc_resample": 2, "lr_mirror_dist_mat": False,
+                      "split_hemi": None}
+
+
+def _null_options(maps_kwargs):
+    """The options that shape generated null maps (stored on NullMaps.null_options)."""
+    return _NULL_GEN_DEFAULTS | {k: v for k, v in maps_kwargs.items()
+                                 if k not in _MAPS_INTERNAL_KEYS}
+
+
+def _null_options_key(options):
+    """Comparable form of null-map generation options (None: unknown)."""
+    if options is None:
+        return None
+    return tuple(sorted((k, repr(v)) for k, v in options.items()))
+
+
 def _null_maps_cache_hit(data_obs, nispace_nulls, null_maps=None, use_existing=True,
                          n_perm=1000, null_method="moran", permute_which=None,
-                         dtype=np.float32):
+                         dtype=np.float32, null_options=None):
     """
     Resolve whether a usable ``NullMaps`` (custom-provided, via ``null_maps=``, or cached on
     ``nispace_nulls["maps_null"]``) already covers this generation request -- same labels
@@ -113,6 +136,11 @@ def _null_maps_cache_hit(data_obs, nispace_nulls, null_maps=None, use_existing=T
         elif not _custom and _null_method_key(null_method_stored) != _null_method_key(null_method):
             lgr.warning("Null method changed. Will re-generate.")
             null_maps = None
+        elif (not _custom and getattr(null_maps, "null_options", None) is not None
+              and _null_options_key(null_maps.null_options) != _null_options_key(null_options)):
+            # options unknown (None: provided null maps, pre-0.1.0 pickles) -> not compared
+            lgr.warning("Null-map generation options changed. Will re-generate.")
+            null_maps = None
         elif (not _custom and permute_which is not None
               and null_maps.null_which is not None
               and null_maps.null_which != permute_which):
@@ -147,9 +175,13 @@ def _get_null_maps(data_obs, nispace_nulls, null_maps=None, use_existing=True, s
                    warn_large_nullmaps=True,
                    seed=None, n_proc=-1, dtype=np.float32, verbose=True, **kwargs):
 
+    null_options = _null_options(dict(centroids=centroids, parc_resample=parc_resample,
+                                      lr_mirror_dist_mat=lr_mirror_dist_mat,
+                                      split_hemi=split_hemi, **kwargs))
     null_maps = _null_maps_cache_hit(
         data_obs, nispace_nulls, null_maps=null_maps, use_existing=use_existing,
         n_perm=n_perm, null_method=null_method, permute_which=permute_which, dtype=dtype,
+        null_options=null_options,
     )
 
     # case null maps not given & not existing
@@ -257,6 +289,7 @@ def _get_null_maps(data_obs, nispace_nulls, null_maps=None, use_existing=True, s
             **kwargs
         )
 
+        null_maps.null_options = null_options
         # return spin mat explicitly so the caller can promote it to _parc_spin_mat
         new_spin_mat = result_mat if _cx_method in _SPIN_METHODS else None
     else:

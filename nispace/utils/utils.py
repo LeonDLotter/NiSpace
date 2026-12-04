@@ -48,6 +48,43 @@ def _resolve_renamed(logger, old, old_value, new, new_value, removed_in, since="
     return old_value
 
 
+def _check_kwargs(logger, kwargs, allowed, where, prefix="", hint=None, signature=None):
+    """Raise TypeError for keys in `kwargs` that are not in `allowed`.
+
+    NiSpace never silently ignores an option: a misspelled or inapplicable keyword must fail
+    loudly instead of running with a default. `where` names the function (and, where it
+    matters, the method), e.g. "colocalize(method='pearson')". `prefix` is prepended to the
+    keys in the message (e.g. "maps_" for options routed from permute()), `hint` is appended.
+    `signature` (e.g. a function's explicit parameter names) only adds close-match
+    suggestions. The message suggests close matches and lists the accepted option keys.
+    """
+    unknown = [k for k in kwargs if k not in allowed]
+    if not unknown:
+        return
+    import difflib
+    allowed_p = sorted(f"{prefix}{a}" for a in allowed)
+    candidates = allowed_p + sorted(signature or [])
+    parts = []
+    for k in unknown:
+        close = difflib.get_close_matches(f"{prefix}{k}", candidates, n=1, cutoff=0.75)
+        parts.append(f"'{prefix}{k}'" + (f" (did you mean '{close[0]}'?)" if close else ""))
+    msg = f"{where} got unexpected keyword argument(s): {', '.join(parts)}."
+    if allowed_p:
+        msg += f" Accepted options: {', '.join(allowed_p)}."
+    elif signature is None:
+        msg += " It accepts no further options."
+    if hint:
+        msg += f" {hint}"
+    logger.critical_raise(msg, TypeError)
+
+
+def _signature_names(fun):
+    """Explicit parameter names of `fun` (for close-match suggestions in _check_kwargs)."""
+    import inspect
+    return [n for n, prm in inspect.signature(fun).parameters.items()
+            if n != "self" and prm.kind not in (prm.VAR_KEYWORD, prm.VAR_POSITIONAL)]
+
+
 def _init_lgr(lgr_name="nispace", datefmt="%d/%m/%y %H:%M:%S"):
     logging.setLoggerClass(CriticalRaiseLogger)
     logger = logging.getLogger(lgr_name)

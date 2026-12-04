@@ -23,7 +23,7 @@ from .core.transform_y import (_dummy_code_groups, _num_code_subjects, _get_tran
                                _group_levels, _resolve_group_labels, _parse_transform_formula,
                                _describe_transform, _normalize_formula)
 from .core.colocalize import (_get_colocalize_fun, _sort_colocs, _get_coloc_stats, _rank_regress,
-                              _check_coloc_method,
+                              _check_coloc_method, _check_coloc_kwargs, _coloc_options,
                               _xsea_aggregate, _check_predictor_count, _DOMINANCE_MAX_PREDICTORS_DEFAULT)
 from .core.correlate_within_region import correlate_within_region_core, _CWR_METHODS
 from .core.permute import (_get_null_maps, _get_exact_p_values, _get_correct_mc_method,
@@ -32,7 +32,7 @@ from .core.permute import (_get_null_maps, _get_exact_p_values, _get_correct_mc_
                                _resolve_permute_mode_settings, _null_maps_cache_hit,
                                _null_maps_n_perm,
                                _resolve_maps_batch_size, _iter_null_map_batches,
-                               _report_p_floor)
+                               _report_p_floor, _null_options, _PERMUTE_MAPS_OPTIONS)
 from .core.nullmaps import NullMaps, _NULLMAPS_WARN_BYTES
 from .core.group_nulls import (_hash_arrays, _between_steps_hash, _FreedmanLane,
                                generate_group_nulls)
@@ -40,7 +40,7 @@ from .core.plot import (_plot_categorical, _plot_correlation, _plot_correlation_
                         _clean_map_label, _set_size_labels, _LINE_LABEL_MAX_MAPS)
 from .core.constants import _COLOC_METHODS, _SPACE_DEFAULT_VOL, _COLOC_METHODS_UNIVARIATE
 from .datasets import fetch_parcellation, _check_parcellation
-from .nulls import get_distance_matrix, _SPIN_METHODS, _DISTMAT_FREE_METHODS, _parse_null_method
+from .nulls import get_distance_matrix, _SPIN_METHODS, _DISTMAT_FREE_METHODS, _parse_null_method, _null_method_options
 from .stats.coloc import beta, elasticnet, lasso, mlr, pearson, rank2d, ridge
 from .stats.misc import (mc_correction, residuals_nan, zscore_df, permute_groups,
                           compute_meff, meff_sidak_correction,
@@ -50,10 +50,10 @@ from .stats.misc import (mc_correction, residuals_nan, zscore_df, permute_groups
                           _null_stats_to_array,
                           null_to_p, rho_to_z, z_to_rho, _augmented_column_p)
 from .stats.effectsize import rzscore_nan, zscore_nan
-from .stats.pasta import pasta_p, _parse_hemi as _parse_pasta_hemi
+from .stats.pasta import pasta_p, _pasta_options, _parse_hemi as _parse_pasta_hemi
 from .cv import _get_dist_dep_splits, _get_rand_splits
 from .plotting import nice_stats_labels, brainplot, _p_label, _z_regression_label
-from .utils.utils import (set_log, _resolve_renamed, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
+from .utils.utils import (set_log, _resolve_renamed, _check_kwargs, _signature_names, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
                           hemi_from_labels,
                           mean_by_set_df, get_column_names, lower, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
@@ -525,9 +525,8 @@ class NiSpace:
         self._data_space = data_space
         if "parc" in kwargs and parcellation is None:
             parcellation = kwargs.pop("parc")
-        if kwargs:
-            lgr.critical_raise(f"NiSpace() got unexpected keyword argument(s): {sorted(kwargs)}",
-                               TypeError)
+        _check_kwargs(lgr, kwargs, set(), "NiSpace()",
+                      signature=_signature_names(NiSpace.__init__))
         # Convert tuple/list combined parcellation to "+" string before type dispatch
         if isinstance(parcellation, (tuple, list)) and all(isinstance(p, str) for p in parcellation):
             parcellation = "+".join(parcellation)
@@ -1870,7 +1869,7 @@ class NiSpace:
         lgr.info("*** NiSpace.colocalize() - Estimating X & Y colocalizations. ***")
         
         # kwargs
-        dist_mat_kwargs = {} if dist_mat_kwargs is None else dist_mat_kwargs
+        dist_mat_kwargs = {} if dist_mat_kwargs is None else dict(dist_mat_kwargs)
         
         ## check if fit was run 
         self._check_fit()
@@ -1903,6 +1902,16 @@ class NiSpace:
                                ValueError)
         else:
             _check_coloc_method(method)
+            _check_coloc_kwargs(method, kwargs)
+            if dist_mat_kwargs:
+                if method not in ("lasso", "ridge", "elasticnet"):
+                    lgr.critical_raise(f"'dist_mat_kwargs' is only used by the regularized "
+                                       f"methods (lasso, ridge, elasticnet), not '{method}'.",
+                                       TypeError)
+                _check_kwargs(lgr, dist_mat_kwargs,
+                              {"parcel_tr_te_splits", "euclidean_dist_mat", "parcel_train_pct",
+                               "centroids", "parc_resample", "force_generate"},
+                              "colocalize(dist_mat_kwargs=...)")
             lgr.info(f"Running '{method}' colocalization" + \
                      (f" on '{X_reduction}'-reduced X data" if X_reduction else "") + \
                      (f" with '{Y_transform}' transform" if Y_transform else "") + ".")
@@ -2783,8 +2792,9 @@ class NiSpace:
                                    f"'{p_tails}'.", ValueError)
             groups_kwargs = {k.removeprefix("groups_"): kwargs.pop(k)
                              for k in [k for k in kwargs if k.startswith("groups_")]}
-            if kwargs:
-                lgr.critical_raise(f"Unknown argument(s): {list(kwargs)}.", TypeError)
+            _check_kwargs(lgr, kwargs, set(), "compare_within_region()",
+                          signature=_signature_names(NiSpace.compare_within_region),
+                          hint="Group-permutation options take the prefix 'groups_'.")
 
             Y_transform = self._get_last(Y_transform=Y_transform)
             if not Y_transform:
@@ -3166,15 +3176,13 @@ class NiSpace:
             Mirror left-hemisphere distance matrix to the right. Default False.
         maps_split_hemi : bool or None
             Generate null maps separately per hemisphere. Default None.
-        maps_split_cxsc : bool
-            Generate null maps separately for cortex and subcortex. Default False.
-        maps_cx_sc_minmax_scale : bool
-            Min–max scale cortex and subcortex null maps before merging.
-            Default False.
         maps_procedure : str
             Moran randomisation procedure: ``"singleton"`` (default) or ``"all"``.
         maps_joint : bool
             Moran joint randomisation. Default True.
+            Further null-method options: see :func:`~nispace.nulls.generate_null_maps`. A
+            ``maps_*`` option that the null method in use does not take raises
+            ``TypeError``; changed options regenerate cached null maps.
         maps_k : float
             ``maps_method="pasta"`` only: assumed correlation between the two
             hemispheres' test statistics, in [0, 1]. Default 1 (conservative).
@@ -3206,7 +3214,11 @@ class NiSpace:
             still works, with a warning, until 0.2.0).
         groups_strategy : str
             Permutation strategy: ``"shuffle"`` (default), ``"proportional"``, or ``"draw"``.
-            Remaining kwargs (no prefix) are forwarded to :meth:`colocalize`.
+            Remaining kwargs (no prefix) are colocalization options, used only if
+            :meth:`colocalize` has not been run for ``method`` yet (it is then run with them);
+            otherwise they must match the stored ones. Unknown keys raise ``TypeError``,
+            as do ``maps_*``/``distmat_*`` or ``groups_*`` options when ``what`` does not
+            include ``"maps"`` or ``"groups"``.
 
         Returns
         -------
@@ -3343,6 +3355,8 @@ class NiSpace:
             # maps_* kwargs belong to PaSTA (k, hemi, coords, use_dist_mat, brain-pasta options)
             pasta_kwargs = {k.removeprefix("maps_"): kwargs.pop(k)
                             for k in [k for k in kwargs if k.startswith("maps_")]}
+            _check_kwargs(lgr, pasta_kwargs, {"k", "hemi", "coords", "use_dist_mat"} | _pasta_options(),
+                          "permute(maps_method='pasta')", prefix="maps_")
 
         # specific settings via kwargs
         # distance matrix generation 
@@ -3351,10 +3365,12 @@ class NiSpace:
             "centroids": False,
             "parc_resample": 2
         } 
-        for k in [k for k in kwargs.keys() if k.startswith("distmat_")]:
-            dist_mat_kwargs[k.removeprefix("distmat_")] = kwargs.pop(k)
+        _distmat_user = {k.removeprefix("distmat_"): kwargs.pop(k)
+                         for k in [k for k in kwargs.keys() if k.startswith("distmat_")]}
+        _check_kwargs(lgr, _distmat_user, {"centroids", "parc_resample", "force_generate"},
+                      "permute()", prefix="distmat_")
+        dist_mat_kwargs |= _distmat_user
         # null maps generation
-        maps_separate_sc = kwargs.pop("maps_separate_sc", False)
         maps_kwargs = {
             "nispace_nulls": self._nulls,
             "use_existing": True,
@@ -3365,8 +3381,14 @@ class NiSpace:
             "parc_resample": 2,
             "parc_name": self._parc._name if self._parc else None,
         }
-        for k in [k for k in kwargs.keys() if k.startswith("maps_")]:
-            maps_kwargs[k.removeprefix("maps_")] = kwargs.pop(k)
+        _maps_user = {k.removeprefix("maps_"): kwargs.pop(k)
+                      for k in [k for k in kwargs.keys() if k.startswith("maps_")]}
+        maps_kwargs |= _maps_user
+        if "maps" not in what and (_maps_user or _distmat_user):
+            lgr.critical_raise(
+                f"permute(what={what}) does not use spatial null maps; the options "
+                f"{sorted(['maps_' + k for k in _maps_user] + ['distmat_' + k for k in _distmat_user])} "
+                "only apply when what includes 'maps'.", TypeError)
         # resolve null_method and null_space from parcellation -- only for map nulls; for
         # groups/sets/pairs this would log a misleading default and load/fit the null space
         if "maps" in what and not _is_pasta:
@@ -3406,10 +3428,24 @@ class NiSpace:
                 if maps_kwargs["null_method"] is None:
                     maps_kwargs["null_method"] = "moran"
                     lgr.info("No parcellation set; defaulting null method to 'moran'.")
+        if "maps" in what and not _is_pasta:
+            _cx_m, _sc_m = _parse_null_method(maps_kwargs["null_method"])
+            _check_kwargs(lgr, _maps_user,
+                          _PERMUTE_MAPS_OPTIONS | _null_method_options(_cx_m)
+                          | (_null_method_options(_sc_m) if _sc_m else set()),
+                          f"permute(maps_method={maps_kwargs['null_method']!r})", prefix="maps_")
         # groups permutation
         groups_kwargs = {}  # defaults and validation: _get_group_nulls()
         for k in [k for k in kwargs.keys() if k.startswith("groups_")]:
             groups_kwargs[k.removeprefix("groups_")] = kwargs.pop(k)
+        if groups_kwargs and "groups" not in what:
+            lgr.critical_raise(
+                f"permute(what={what}) does not permute group labels; the options "
+                f"{sorted('groups_' + k for k in groups_kwargs)} only apply when what "
+                "includes 'groups'.", TypeError)
+        # remaining keys are colocalization options (see colocalize()); check them now,
+        # before any null maps are generated
+        _check_coloc_kwargs(method, kwargs, where="permute")
         # memmap: map nulls get _X/_Y per side below; group nulls next to map nulls get _groups
         maps_kwargs.setdefault("memmap_path", memmap_path)
         groups_memmap_path = memmap_path
@@ -3432,7 +3468,8 @@ class NiSpace:
         if not self._check_colocalize(method, None, X_reduction, Y_transform, xsea,
                                       raise_error=False):
             lgr.warning(f"'{method}' colocalization was not run before. Running now.")
-            self.colocalize(method, X_reduction, Y_transform, **coloc_kwargs)
+            self.colocalize(method, X_reduction, Y_transform, **coloc_kwargs,
+                            **({"rank": _rank_kwarg} if _rank_kwarg is not None else {}))
             # colocalize() resolves rank/regress_z/zy_matched through its own conditional
             # logic (Z regression, zy_matched, clean_y interactions, etc.).  Refresh
             # local variables so the null-map pre-ranking/regression block below uses
@@ -3442,6 +3479,18 @@ class NiSpace:
             zy_matched = self._last_settings["zy_matched"]
             if "spearman" in method:
                 rank = True
+        elif kwargs:
+            # colocalize() already ran: permute() tests its stored result, so colocalization
+            # options given here would have no effect unless they match the stored ones
+            _stored = self._coloc_kwargs_by_method.get(method, {})
+            _differ = sorted(k for k, v in kwargs.items()
+                             if k not in _stored or repr(_stored[k]) != repr(v))
+            if _differ:
+                lgr.critical_raise(
+                    f"'{method}' colocalization was already run; permute() tests that result, "
+                    f"so the colocalization option(s) {_differ} would have no effect here. Pass "
+                    "them to colocalize() (re-run it), then call permute() without them.",
+                    ValueError)
 
         ## get observed data
         # X
@@ -3817,7 +3866,7 @@ class NiSpace:
                         data_obs, self._nulls, null_maps=None,
                         use_existing=maps_kwargs.get("use_existing", True),
                         n_perm=n_perm, null_method=maps_kwargs["null_method"],
-                        permute_which=XY, dtype=dtype,
+                        permute_which=XY, dtype=dtype, null_options=_null_options(maps_kwargs),
                     )
                     _cache_hit_found = _cache_hit is not None
                     if _axis_ok and not _cache_hit_found:
@@ -5484,7 +5533,10 @@ class NiSpace:
             are plotted as residuals (ranked first for Spearman) and labelled "residual"; the
             correlation is labelled "partial" (Z regressed from both sides, including Y
             regressed by :meth:`clean_y`) or "semi-partial" (one side). Combined
-            cortex+subcortex parcellations colour points by compartment.
+            cortex+subcortex parcellations colour points by compartment. The parameters of
+            the categorical plot (``stats``, ``xsea``, ``values``, ``plot_nulls``,
+            ``sort_by``, ``n_categories``, the ``*_dict`` inputs, ``nullplot_kwargs``) have
+            no effect here; setting one logs a warning.
 
             Selecting several Y rows (``Y_maps="all"`` or a list) draws one regression line
             per row instead, with a mean line and the mean correlation (Fisher-z averaged) in
@@ -5513,7 +5565,7 @@ class NiSpace:
             per selected or per Y row; default: the :meth:`transform_y` groups if they
             match), ``points``
             (default False), ``mean_line`` (default True), ``mean_line_kws``, ``palette``
-            (dict or list of colours).
+            (dict or list of colours). Unknown or mode-inapplicable keys raise ``TypeError``.
         method, X_reduction, Y_transform, xsea : optional
             Identify which stored :meth:`colocalize` result to plot; see
             :meth:`colocalize`. Default to the last-used values. Ignored if
@@ -5612,6 +5664,20 @@ class NiSpace:
                 NotImplementedError
             )
         if kind == "correlation":
+            # parameters of the categorical plot (results table per X map: values, sorting,
+            # null distributions, sets, results passed in) -- no effect here, so say so
+            _categorical_only = dict(
+                stats=(stats, None), xsea=(xsea, None), values=(values, "coloc"),
+                plot_nulls=(plot_nulls, True), sort_by=(sort_by, None),
+                n_categories=(n_categories, 50), colocalizations_dict=(colocalizations_dict, None),
+                nulls_dict=(nulls_dict, None), p_dict=(p_dict, None), pc_dict=(pc_dict, None),
+                nullplot_kwargs=(nullplot_kwargs or None, None),
+            )
+            _ignored = [k for k, (v, d) in _categorical_only.items()
+                        if ((v is not None) if d is None else (v != d))]
+            if _ignored:
+                lgr.warning(f"plot(kind='correlation'): {', '.join(repr(k) for k in _ignored)} "
+                            "only apply to kind='categorical' and have no effect here.")
             return self._plot_correlation(
                 method=method, X_reduction=X_reduction, Y_transform=Y_transform,
                 Y_maps=Y_maps if Y_maps is not None else Y_labels,
@@ -5624,8 +5690,8 @@ class NiSpace:
                                ValueError)
 
         # kwargs
-        plot_kwargs = {} if plot_kwargs is None else plot_kwargs
-        nullplot_kwargs = {} if nullplot_kwargs is None else nullplot_kwargs
+        plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
+        nullplot_kwargs = {} if nullplot_kwargs is None else dict(nullplot_kwargs)
 
         # check fit
         self._check_fit()
@@ -6926,11 +6992,8 @@ class NiSpace:
             groups_kwargs["dependent"] = _resolve_renamed(
                 lgr, "groups_paired", groups_kwargs.pop("paired"),
                 "groups_dependent", groups_kwargs.get("dependent"), removed_in="0.2.0")
-        unknown = set(groups_kwargs) - {"dependent", "strategy"}
-        if unknown:
-            lgr.critical_raise(f"Unknown group permutation argument(s): "
-                               f"{sorted('groups_' + k for k in unknown)}. Supported: "
-                               "'groups_dependent', 'groups_strategy'.", TypeError)
+        _check_kwargs(lgr, groups_kwargs, {"dependent", "strategy"}, "Group permutation",
+                      prefix="groups_")
         groups_kwargs = {"dependent": "auto", "strategy": "shuffle"} | groups_kwargs
         self._check_transform(Y_transform)
         design = self._get_transform_design(Y_transform)

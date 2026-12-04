@@ -121,6 +121,15 @@ def _pasta_one(x, y, coords, hemi_L, hemi_R, bilateral, rank, k, tail, kwargs):
     return out
 
 
+def _pasta_options():
+    """Keyword options of ``pasta.pasta`` that pasta_p(**pasta_kwargs) accepts (``D`` has its
+    own parameter)."""
+    import inspect
+    import pasta
+    return {n for n, prm in inspect.signature(pasta.pasta).parameters.items()
+            if prm.kind == prm.KEYWORD_ONLY} - {"D"}
+
+
 def pasta_p(X, Y, coords, hemi=None, method="pearson", k=1.0, p_tails="two", D=None,
             n_proc=1, return_details=False, **pasta_kwargs):
     """
@@ -200,6 +209,8 @@ def pasta_p(X, Y, coords, hemi=None, method="pearson", k=1.0, p_tails="two", D=N
                          "must have the same number of parcels.")
     if method not in ("pearson", "spearman"):
         raise ValueError(f"method must be 'pearson' or 'spearman', not '{method}'.")
+    from ..utils.utils import _check_kwargs
+    _check_kwargs(lgr, pasta_kwargs, _pasta_options(), "pasta_p()")
     if p_tails not in ("two", "upper", "lower"):
         raise ValueError(f"p_tails must be 'two', 'upper' or 'lower', not '{p_tails}'.")
     k = float(k)

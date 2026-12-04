@@ -742,9 +742,8 @@ def _local_observed_window(nsp, nb, X, Y, Z_full, method, rank, regress_z, zy_ma
     another ``n_proc``-way split inside each task would oversubscribe (n_proc workers
     each spawning their own n_proc sub-workers).
 
-    Always requests ``r_to_z=True`` from the inner ``colocalize()`` call (a no-op for
-    every method except pearson/spearman, see
-    ``core/colocalize.py``'s ``_get_colocalize_fun``) so the observed statistic and the
+    Always requests ``r_to_z=True`` from the inner ``colocalize()`` call for pearson/
+    spearman (other methods do not accept the option) so the observed statistic and the
     null draws (transformed the same way, see :func:`local_colocalization`) are always
     computed and compared/pooled on the variance-stabilized Fisher-z scale internally,
     regardless of the caller-facing ``r_to_z`` display setting -- that setting only
@@ -761,8 +760,8 @@ def _local_observed_window(nsp, nb, X, Y, Z_full, method, rank, regress_z, zy_ma
     # not necessarily this method's own stored settings.
     r = nsp.colocalize(X=X.iloc[:, nb], Y=Y.iloc[:, nb], Z=Z_sub, method=method,
                        rank=rank, regress_z=regress_z, zy_matched=zy_matched,
-                       store=False, verbose=False, r_to_z=True, n_proc=1,
-                       force_dict=True)
+                       store=False, verbose=False, n_proc=1, force_dict=True,
+                       **({"r_to_z": True} if method in ("pearson", "spearman") else {}))
     r_stat = r[stat]  # (n_Y, n_X_or_1)
     return r_stat.to_numpy(), r_stat.columns
 

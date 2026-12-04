@@ -29,7 +29,7 @@ except ImportError:
 import logging
 lgr = logging.getLogger(__name__)
 from .stats.coloc import corr
-from .utils.utils import set_log
+from .utils.utils import set_log, _check_kwargs
 from .core.nullmaps import NullMaps
 
 def _dist_mat_from_coords(coords, dtype=np.float32):
@@ -557,6 +557,7 @@ def nulls_moran(data_1d, dist_mat, n_nulls=1000, seed=None, _precomputed_mem=Non
     n_components = kwargs.pop("n_components", 15)
     spectrum = kwargs.pop("spectrum", "nonzero")
     tol = kwargs.pop("tol", 1e-6)
+    _check_kwargs(lgr, kwargs, set(), "nulls_moran()", signature=_MORAN_OPTIONS)
     if fit_variogram:
         # W[i,j] = C(d[i,j]) fitted to the map's own SA scale.
         # MEMs are the KL eigenbasis of the map → larger effective K for smooth maps
@@ -624,6 +625,30 @@ def nulls_random(data_1d, dist_mat=None, n_nulls=1000, seed=None):
 _DISTMAT_METHODS = {"moran", "msr", "variomoran", "variomsr", "burt2018", "burt2020"}
 _SPIN_METHODS = {"alexander_bloch", "spin", "vasa", "hungarian", "cornblath", "baum"}
 _DISTMAT_FREE_METHODS = {"random"}  # methods that never need a distance matrix
+
+# Method-specific options of generate_null_maps(**kwargs) / permute(maps_*) (B9): a key that
+# the method in use does not consume raises instead of being ignored.
+_MORAN_OPTIONS = frozenset({
+    "procedure", "joint", "n_components", "spectrum", "tol", "fit_variogram",
+    "variogram_n_bins", "variogram_kernel", "variogram_nugget", "variogram_threshold",
+})
+
+
+def _null_method_options(method):
+    """Keyword options (generate_null_maps **kwargs) consumed by one null method."""
+    import inspect
+    m = _NULL_METHOD_ALIASES.get(method, method)
+    if m in ("moran", "variomoran"):
+        return set(_MORAN_OPTIONS)
+    if m == "burt2020":
+        if not _BRAINSMASH_AVAILABLE:
+            return {"batch_size"}
+        return (set(inspect.signature(Base.__init__).parameters) - {"self", "x", "D", "seed"}
+                | {"batch_size"})
+    if m == "burt2018":
+        return set(inspect.signature(batch_surrogates).parameters) - {"x", "y", "seed", "n_surr"}
+    return set()  # random and spin methods take no further options
+
 
 _SPIN_METHOD_MAP = {
     "alexander_bloch": "original",
@@ -1669,7 +1694,10 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
         e.g. ``fit_variogram``, ``procedure``, ``joint``, ``n_components`` for
         :func:`nulls_moran`; ``resample``, ``batch_size`` for :func:`nulls_burt2020`. NiSpace's
         higher-level API (:meth:`~nispace.api.NiSpace.permute`) exposes these via ``maps_*``-prefixed
-        keyword arguments that get stripped and forwarded here.
+        keyword arguments that get stripped and forwarded here. Keys the method does not use
+        raise ``TypeError`` (``"random"`` and the spin methods take none); with a cortex +
+        subcortex method pair, each key must belong to one of the two methods and is passed
+        only to that one.
 
     Returns
     -------
@@ -1712,6 +1740,15 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
 
     # parse method: supports tuple (cx_method, sc_method) and "cx+sc" shorthand
     cx_method, sc_method = _parse_null_method(method)
+
+    # method options: each key must be consumed by the method in use; with a cx+sc split by
+    # at least one of the two, and each part below gets only its own keys
+    cx_opts = _null_method_options(cx_method)
+    sc_opts = _null_method_options(sc_method) if sc_method is not None else set()
+    _check_kwargs(lgr, kwargs, cx_opts | sc_opts,
+                  f"generate_null_maps(method={method!r})")
+    cx_kwargs = {k: v for k, v in kwargs.items() if k in cx_opts}
+    sc_kwargs = {k: v for k, v in kwargs.items() if k in sc_opts}
 
     # input data (needed before split path so data_labs is available)
     if not isinstance(data, (pd.DataFrame, pd.Series, np.ndarray)):
@@ -1836,7 +1873,7 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                 parc_idc_lh=parc_idc_lh, parc_idc_rh=parc_idc_rh, parc_idc_sc=None,
                 lr_mirror_dist_mat=lr_mirror_dist_mat, split_hemi=split_hemi,
                 parc_name=parc_name, dtype=dtype, n_proc=n_proc, seed=seed,
-                verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **kwargs)
+                verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **cx_kwargs)
             # cx_nulls: (n_maps, n_perm, n_parcels) — sc positions are NaN
             merged = cx_nulls.data.copy()
         else:
@@ -1854,7 +1891,7 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                 dist_mat=_dist_mat_cx, n_nulls=n_nulls, centroids=centroids,
                 split_hemi=None, parc_idc_lh=None, parc_idc_rh=None,
                 parc_name=parc_name, dtype=dtype, n_proc=n_proc, seed=seed,
-                verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **kwargs)
+                verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **cx_kwargs)
             # cx_nulls: (n_maps, n_perm, n_cx)
             merged = np.full((n_data, n_nulls, data.shape[1]), np.nan, dtype=dtype)
             merged[:, :, parc_idc_cx] = cx_nulls.data
@@ -1873,7 +1910,7 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
             parc_space=parc_space_sc,
             dist_mat=_dist_mat_sc, n_nulls=n_nulls, centroids=centroids,
             parc_name=parc_name, dtype=dtype, n_proc=n_proc, seed=seed,
-            verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **kwargs)
+            verbose=verbose, warn_large_nullmaps=warn_large_nullmaps, **sc_kwargs)
         # sc_nulls: (n_maps, n_perm, n_sc)
         merged[:, :, parc_idc_sc] = sc_nulls.data
 

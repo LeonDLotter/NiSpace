@@ -146,6 +146,10 @@ class NullMaps:
         self.null_method = null_method
         self.null_type = null_type
         self.null_which = null_which  # "X" | "Y" | None — identifies which maps these nulls are for
+        # generation options (method options, centroids, parc_resample, ...): set by
+        # core.permute._get_null_maps, compared on cache hits so that changed options
+        # regenerate instead of silently reusing nulls made with other settings
+        self.null_options = None
 
         if (warn_large and memmap_path is None and not isinstance(data, np.memmap)
                 and data.nbytes > _NULLMAPS_WARN_BYTES):
@@ -314,7 +318,7 @@ class NullMaps:
 
     def astype(self, dtype) -> "NullMaps":
         """Return a new NullMaps with data cast to *dtype*."""
-        return NullMaps(
+        out = NullMaps(
             self._data.astype(dtype),
             self._labels,
             null_method=self.null_method,
@@ -324,6 +328,8 @@ class NullMaps:
                                # >1GB warning (or its deliberate suppression) already
                                # happened once, at the original construction
         )
+        out.null_options = getattr(self, "null_options", None)  # absent in old pickles
+        return out
 
     def standardize(self) -> "NullMaps":
         """
@@ -343,7 +349,7 @@ class NullMaps:
         std_data = scipy_zscore(
             self._data, axis=2, ddof=0, nan_policy="omit"
         ).astype(self._data.dtype)
-        return NullMaps(
+        out = NullMaps(
             std_data,
             self._labels,
             null_method=self.null_method,
@@ -351,11 +357,13 @@ class NullMaps:
             null_which=self.null_which,
             warn_large=False,  # see astype()
         )
+        out.null_options = getattr(self, "null_options", None)  # absent in old pickles
+        return out
 
     def subset(self, labels) -> "NullMaps":
         """Return a new NullMaps containing only the requested labels (order preserved)."""
         idc = [self._label_to_idx[lbl] for lbl in labels]
-        return NullMaps(
+        out = NullMaps(
             self._data[idc],
             list(labels),
             null_method=self.null_method,
@@ -363,6 +371,8 @@ class NullMaps:
             null_which=self.null_which,
             warn_large=False,  # see astype() -- a subset is never larger than its source
         )
+        out.null_options = getattr(self, "null_options", None)  # absent in old pickles
+        return out
 
     @classmethod
     def merge(cls, *null_maps_list, order: list = None) -> "NullMaps":
@@ -392,6 +402,8 @@ class NullMaps:
         null_which = which_set.pop() if len(which_set) == 1 else None
         merged = cls(all_data, all_labels, null_method=null_method, null_type=null_type,
                      null_which=null_which)
+        opts = [getattr(nm, "null_options", None) for nm in null_maps_list]
+        merged.null_options = opts[0] if all(o == opts[0] for o in opts) else None
         if order is not None:
             merged = merged.subset(order)
         return merged

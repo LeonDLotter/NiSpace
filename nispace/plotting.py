@@ -16,6 +16,21 @@ from neuromaps import images
 
 import logging
 lgr = logging.getLogger(__name__)
+
+
+# seaborn.objects Plot.label()/limit() accept any variable name and ignore unknown ones
+_PLOT_LABEL_KEYS = frozenset({"x", "y", "color", "title", "legend"})
+_PLOT_LIMIT_KEYS = frozenset({"x", "y", "color"})
+
+
+def _merge_opts(name, defaults, user, allowed=None):
+    """`defaults` updated with the user's option dict `user`; keys outside `defaults` (or
+    `allowed`) raise TypeError instead of being ignored."""
+    from .utils.utils import _check_kwargs
+    user = {} if user is None else dict(user)
+    _check_kwargs(lgr, user, set(defaults) if allowed is None else set(allowed),
+                  f"'{name}' options")
+    return defaults | user
 from .utils.utils import vect_to_vol_arr, set_log, apply_mni_mask
 from .datasets import fetch_parcellation, fetch_template, parcellation_lib, template_lib
 from .core.constants import _SPACE_DEFAULT_VOL
@@ -573,46 +588,46 @@ def catplot(fig, ax, data_long, categorical_var="variable", continuous_var="valu
         The finalized, already-rendered `Plot` object.
     """
     # defaults, overwrite with user input
-    bars = dict(
+    bars = _merge_opts("bars", dict(
         plot=False, label=True,
         width=0.5, agg_method="mean", dodge_width=0.5, 
         kwargs={"zorder": 10, "ec": "k", "lw": 0.7}
-    ) | ({} if bars is None else bars)
-    violins = dict(
+    ), bars)
+    violins = _merge_opts("violins", dict(
         plot=False, label=False,
         kwargs={"zorder": 20, "density_norm": "width", "cut": 0, "inner": "quart",
                 "fill": False, "edgecolor": "k", "linewidth": 0.7}
-    ) | ({} if violins is None else violins)
-    scatters = dict(
+    ), violins)
+    scatters = _merge_opts("scatters", dict(
         plot=True, label=False,
         size="auto", jitter_width=0.5, dodge_width=0.5,
         kwargs={"zorder": 30, "linewidth": 0.2, "alpha": 0.2}
-    ) | ({} if scatters is None else scatters) 
-    dots = dict(
+    ), scatters) 
+    dots = _merge_opts("dots", dict(
         plot=True, label=True,
         agg_method="mean", size=7, color="k", dodge_width=0.5, 
         kwargs={"zorder": 90, "facecolor": (1,1,1,0.8), "lw": 1}
-    ) | ({} if dots is None else dots)
-    errorbars = dict(
+    ), dots)
+    errorbars = _merge_opts("errorbars", dict(
         plot=True, label=True,
         agg_method="ci", dodge_width=0.5, color="k", 
         kwargs={"zorder": 100}
-    ) | ({} if errorbars is None else errorbars)
-    hline = dict(
+    ), errorbars)
+    hline = _merge_opts("hline", dict(
         plot=False, y=[0], color="k", linewidth=1, linestyle="--", zorder=-100, kwargs={}
-    ) | ({} if hline is None else hline)
-    vline = dict(
+    ), hline)
+    vline = _merge_opts("vline", dict(
         plot=False, x=[0], color="k", linewidth=1, linestyle="--", zorder=-100, kwargs={}
-    ) | ({} if vline is None else vline)
-    legend = dict(
+    ), vline)
+    legend = _merge_opts("legend", dict(
         plot=True,
         loc="center left",
         bbox_to_anchor=(1.03, 0.5),   # a small gap between plot and legend
         nice_labels=True,
         kwargs={}
-    ) | ({} if legend is None else legend)
-    labels = dict() | ({} if labels is None else labels)
-    limits = dict() | ({} if limits is None else limits)
+    ), legend)
+    labels = _merge_opts("labels", {}, labels, allowed=_PLOT_LABEL_KEYS)
+    limits = _merge_opts("limits", {}, limits, allowed=_PLOT_LIMIT_KEYS)
     
     # orientation    
     if categorical_axis == "x":
@@ -871,34 +886,34 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
     seaborn.objects.Plot
         The finalized, already-rendered `Plot` object.
     """
-    bands = dict(
+    bands = _merge_opts("bands", dict(
         plot=True, label=True, label_prefix="Null percentile ",
         alpha=0.1,
         edgewidth=1,
         edgestyle="-",
         edgealpha=0.3,
         kwargs={"zorder": -200}
-    ) | ({} if bands is None else bands)
-    median_line = dict(
+    ), bands)
+    median_line = _merge_opts("median_line", dict(
         plot=True, label="Null percentile 50",
         alpha=0.6,
         kwargs={"zorder": -150}
-    ) | ({} if median_line is None else median_line)
-    violins = dict(
+    ), median_line)
+    violins = _merge_opts("violins", dict(
         plot=False, label="Null distribution",
         legend=None,
         kwargs={"zorder": 100, "density_norm": "width", "cut": 0, "inner": "quart",
                 "fill": False, "edgecolor": "k", "linewidth": 1}
-    ) | ({} if violins is None else violins)
-    legend = dict(
+    ), violins)
+    legend = _merge_opts("legend", dict(
         plot=True,
         loc="center left",
         bbox_to_anchor=(1.03, 0.5),   # a small gap between plot and legend
         nice_labels=True,
         kwargs={}
-    ) | ({} if legend is None else legend)
-    labels = dict() | ({} if labels is None else labels)
-    limits = dict() | ({} if limits is None else limits)
+    ), legend)
+    labels = _merge_opts("labels", {}, labels, allowed=_PLOT_LABEL_KEYS)
+    limits = _merge_opts("limits", {}, limits, allowed=_PLOT_LIMIT_KEYS)
     
     # orientation   
     if categorical_axis not in ["x", "y"]: 
@@ -1030,9 +1045,9 @@ def heatmap(ax,
     parameters/behavior may change in future releases.
     """
     # kwargs
-    legend_colors_kwargs = {} if legend_colors_kwargs is None else legend_colors_kwargs
-    legend_sizes_kwargs = {} if legend_sizes_kwargs is None else legend_sizes_kwargs
-    legend_shapes_kwargs = {} if legend_shapes_kwargs is None else legend_shapes_kwargs
+    legend_colors_kwargs = {} if legend_colors_kwargs is None else dict(legend_colors_kwargs)
+    legend_sizes_kwargs = {} if legend_sizes_kwargs is None else dict(legend_sizes_kwargs)
+    legend_shapes_kwargs = {} if legend_shapes_kwargs is None else dict(legend_shapes_kwargs)
     
     # input arrays
     arrays = [data_colors, data_sizes, data_shapes, annotation, mask]
@@ -1293,8 +1308,8 @@ def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", repl
     set_log(lgr, verbose)
     
     # kwargs 
-    template_kwargs = {} if template_kwargs is None else template_kwargs
-    parcellation_kwargs = {} if parcellation_kwargs is None else parcellation_kwargs
+    template_kwargs = {} if template_kwargs is None else dict(template_kwargs)
+    parcellation_kwargs = {} if parcellation_kwargs is None else dict(parcellation_kwargs)
     
     # parcellation and data
     if data is None and parcellation is None:

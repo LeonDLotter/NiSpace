@@ -11,6 +11,40 @@ from ..stats.misc import rho_to_z, z_to_rho, residuals_nan
 from .constants import _COLOC_METHODS, _COLOC_METHODS_DROPOPT, _COLOC_METHODS_PERM
 
 
+# User options of NiSpace.colocalize(**kwargs), per method. Keys valid only for another
+# method raise as well (B9): e.g. n_components with "pearson" would otherwise do nothing.
+_COLOC_OPTIONS_COMMON = {"rank", "groups", "subjects"}
+_COLOC_OPTIONS = {
+    "pearson": {"r_to_z", "r_equal_one"},
+    "spearman": {"r_to_z", "r_equal_one"},
+    "mi": {"n_neighbors"},
+    "slr": {"adj_r2"},
+    "mlr": {"adj_r2", "mlr_individual"},
+    "dominance": {"adj_r2"},
+    "pls": {"n_components"},
+    "pcr": {"adj_r2", "n_components"},
+}
+_REGULARIZED_ESTIMATORS = {"lasso": "LassoCV", "ridge": "RidgeCV", "elasticnet": "ElasticNetCV"}
+
+
+def _coloc_options(method):
+    """Keyword options accepted by NiSpace.colocalize(**kwargs) for `method`."""
+    if method in _REGULARIZED_ESTIMATORS:
+        import inspect
+        import sklearn.linear_model as _lm
+        est = getattr(_lm, _REGULARIZED_ESTIMATORS[method])
+        opts = set(inspect.signature(est.__init__).parameters) - {"self", "cv"}
+    else:
+        opts = _COLOC_OPTIONS[method]
+    return opts | _COLOC_OPTIONS_COMMON
+
+
+def _check_coloc_kwargs(method, kwargs, where="colocalize"):
+    """Raise TypeError for colocalize(**kwargs) keys that `method` does not use."""
+    from ..utils.utils import _check_kwargs
+    _check_kwargs(lgr, kwargs, _coloc_options(method), f"{where}(method='{method}')")
+
+
 def _zero_explained_rows(resid, arr):
     """Set residual rows of maps fully explained by Z to exactly 0 (NaN parcels stay NaN).
 

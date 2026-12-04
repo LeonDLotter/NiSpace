@@ -6,6 +6,20 @@ from matplotlib.legend_handler import HandlerTuple
 
 import logging
 lgr = logging.getLogger(__name__)
+from ..utils.utils import _check_kwargs
+
+# plot(kind="correlation", plot_kwargs=...) keys, for close-match suggestions; which ones a
+# call accepts depends on the mode (scatter vs. one line per Y row)
+_CORR_PLOT_KEYS = ["ranks", "standardize", "color_by", "groups", "line_labels", "max_panels",
+                   "ncols", "line", "points", "mean_line", "palette", "scatter_kws", "line_kws",
+                   "mean_line_kws", "sharey", "box_aspect"]
+
+
+def _check_corr_plot_kwargs(kwargs, mode):
+    _check_kwargs(lgr, kwargs, set(), f"plot(kind='correlation', {mode}) plot_kwargs",
+                  signature=_CORR_PLOT_KEYS,
+                  hint="'points', 'mean_line', 'palette' and 'mean_line_kws' apply only with "
+                       "several Y rows (one line per row); 'line' only to the scatter mode.")
 from ..plotting import (catplot, nullplot, nice_stats_labels, nice_target_label, print_significance,
                         _pet_map_label)
 
@@ -41,7 +55,7 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
 
     # kwargs
     kwargs = {} if kwargs is None else kwargs
-    null_kwargs = {} if null_kwargs is None else null_kwargs
+    null_kwargs = {} if null_kwargs is None else dict(null_kwargs)
 
     # column names
     colocs_df = colocs_df.copy()
@@ -197,7 +211,7 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
         
     # one Y:
     if colocs_df.shape[0] == 1:
-        catplot_kwargs["bars"] = {"plot": True, "label": stat_label, "linewidth": 1}
+        catplot_kwargs["bars"] = {"plot": True, "label": stat_label}
         catplot_kwargs["scatters"] = {"plot": False}
         catplot_kwargs["errorbars"] = {"plot": False}
         catplot_kwargs["legend"] |= {"plot": True}
@@ -264,8 +278,6 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                     "title": ax.get_title(),
                     "x": ax.get_xlabel(),
                     "y": ax.get_ylabel(),
-                    "category_order": ax.get_yticklabels()
-                    if catplot_kwargs["categorical_axis"] == "y" else ax.get_xticklabels()
                 }
             }
         plot = nullplot(fig, ax, nulls_df_melt, categorical_var="X", continuous_var=stat,
@@ -498,6 +510,8 @@ def _plot_correlation(x_vals, y_vals, x_labels, y_label, r_values, stat_label,
     scatter_kws.update(kwargs.pop("scatter_kws", {}))
     line_kws = dict(color="black", lw=1.2)
     line_kws.update(kwargs.pop("line_kws", {}))
+    sharey, box_aspect = kwargs.pop("sharey", True), kwargs.pop("box_aspect", 1)
+    _check_corr_plot_kwargs(kwargs, "scatter")
 
     x_vals = np.atleast_2d(np.asarray(x_vals, dtype=float))
     y_vals = np.asarray(y_vals, dtype=float)
@@ -505,8 +519,7 @@ def _plot_correlation(x_vals, y_vals, x_labels, y_label, r_values, stat_label,
         y_vals = np.tile(y_vals, (x_vals.shape[0], 1))
     n = x_vals.shape[0]
 
-    fig, axes, ncols = _correlation_panels(n, fig, ax, figsize, ncols, kwargs.pop("sharey", True),
-                                           kwargs.pop("box_aspect", 1),
+    fig, axes, ncols = _correlation_panels(n, fig, ax, figsize, ncols, sharey, box_aspect,
                                            any(" (" in str(l) or " $(" in str(l) for l in x_labels))
 
     groups = None if groups is None else np.asarray(groups)
@@ -600,6 +613,8 @@ def _plot_correlation_lines(x_vals, y_vals, r_values, x_labels, stat_label, grou
     scatter_kws = dict(s=4, alpha=0.15, linewidths=0)
     scatter_kws.update(kwargs.pop("scatter_kws", {}))
     palette = kwargs.pop("palette", None)
+    sharey, box_aspect = kwargs.pop("sharey", True), kwargs.pop("box_aspect", 1)
+    _check_corr_plot_kwargs(kwargs, "lines")
 
     x_vals = np.asarray(x_vals, dtype=float)
     y_vals = np.asarray(y_vals, dtype=float)
@@ -624,8 +639,7 @@ def _plot_correlation_lines(x_vals, y_vals, r_values, x_labels, stat_label, grou
         sets = [(g, np.flatnonzero(groups == g) if g is not None else np.arange(n_y))
                 for g in labels]
 
-    fig, axes, ncols = _correlation_panels(n, fig, ax, figsize, ncols, kwargs.pop("sharey", True),
-                                           kwargs.pop("box_aspect", 1),
+    fig, axes, ncols = _correlation_panels(n, fig, ax, figsize, ncols, sharey, box_aspect,
                                            any(" (" in str(l) or " $(" in str(l) for l in x_labels))
     for i in range(n):
         a = axes[i]

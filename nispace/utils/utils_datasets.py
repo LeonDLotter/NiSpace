@@ -360,13 +360,17 @@ def _get_file_ext(remote):
     return f"{gii_extra}{ext_nogz}{gz}"
 
 
+# metadata keys of datalib file entries ({"host", "remote", ...}) that get_file() does not use
+_DATALIB_ENTRY_METADATA = frozenset({"citations", "description", "license"})
+
+
 def get_file(local_path, host, remote,
              ext=None,
              osf_config_file=None,
              github_config_file=None,
              hash_check=True,
              overwrite=False,
-             **_ignored):
+             **entry_metadata):
     """
     Return a local, up-to-date copy of a remote file, downloading only if needed.
 
@@ -399,9 +403,10 @@ def get_file(local_path, host, remote,
     overwrite : bool, default False
         If True, always re-download regardless of whether the local file exists
         or matches its hash.
-    **_ignored
-        Extra keyword arguments are accepted and silently ignored, so callers can
-        pass a shared kwargs dict across different host types.
+    **entry_metadata
+        Metadata keys of a datalib file entry (``citations``, ``description``,
+        ``license``), so callers can spread the entry dict. Any other key raises
+        ``TypeError``.
 
     Returns
     -------
@@ -413,6 +418,10 @@ def get_file(local_path, host, remote,
     ValueError
         If `local_path` points to an existing directory.
     """
+    from .utils import _check_kwargs
+    _check_kwargs(lgr, entry_metadata, _DATALIB_ENTRY_METADATA, "get_file()",
+                  signature=["ext", "osf_config_file", "github_config_file", "hash_check",
+                             "overwrite"])
     # local path
     local_path = Path(local_path)
     # infer file extension if necessary

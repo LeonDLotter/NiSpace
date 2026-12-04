@@ -275,18 +275,18 @@ def colocalization(y,
     """
     verbose = set_log(lgr, verbose)
     # kwarg dicts
-    fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
+    fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     if binary_y:
         init_kwargs.setdefault("binary_y", True)
     if colocalization_method is None:
         colocalization_method = "pearson" if binary_y else "spearman"
-    fit_kwargs = {} if fit_kwargs is None else fit_kwargs
-    clean_y_kwargs = {} if clean_y_kwargs is None else clean_y_kwargs
-    colocalize_kwargs = {} if colocalize_kwargs is None else colocalize_kwargs
-    permute_kwargs = {} if permute_kwargs is None else permute_kwargs
-    correct_p_kwargs = {} if correct_p_kwargs is None else correct_p_kwargs
-    plot_kwargs = {} if plot_kwargs is None else plot_kwargs
+    fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
+    clean_y_kwargs = {} if clean_y_kwargs is None else dict(clean_y_kwargs)
+    colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
+    permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
+    correct_p_kwargs = {} if correct_p_kwargs is None else dict(correct_p_kwargs)
+    plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
 
     ## COMMON FUNCTIONS: COLOC METHOD VALIDATION, DATA LOADING, INIT,
     if isinstance(colocalization_method, str):
@@ -573,15 +573,15 @@ def group_colocalization(y, design,
     dependent = bool(_resolve_renamed(lgr, "paired", paired, "dependent", dependent,
                                       removed_in="0.2.0"))  # deprecated alias (#89)
     # kwarg dicts
-    fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
-    init_kwargs = {} if init_kwargs is None else init_kwargs
-    fit_kwargs = {} if fit_kwargs is None else fit_kwargs
-    clean_y_kwargs = {} if clean_y_kwargs is None else clean_y_kwargs
-    transform_y_kwargs = {} if transform_y_kwargs is None else transform_y_kwargs
-    colocalize_kwargs = {} if colocalize_kwargs is None else colocalize_kwargs
-    permute_kwargs = {} if permute_kwargs is None else permute_kwargs
-    correct_p_kwargs = {} if correct_p_kwargs is None else correct_p_kwargs
-    plot_kwargs = {} if plot_kwargs is None else plot_kwargs
+    fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
+    init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
+    fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
+    clean_y_kwargs = {} if clean_y_kwargs is None else dict(clean_y_kwargs)
+    transform_y_kwargs = {} if transform_y_kwargs is None else dict(transform_y_kwargs)
+    colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
+    permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
+    correct_p_kwargs = {} if correct_p_kwargs is None else dict(correct_p_kwargs)
+    plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
 
     ## COMMON FUNCTIONS: DATA LOADING, INIT, YCOLOC METHOD VALIDATION
     if isinstance(colocalization_method, str):
@@ -877,10 +877,10 @@ def paired_colocalization(y,
     """
     verbose = set_log(lgr, verbose)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
-    fit_kwargs = {} if fit_kwargs is None else fit_kwargs
-    colocalize_kwargs = {} if colocalize_kwargs is None else colocalize_kwargs
-    permute_kwargs = {} if permute_kwargs is None else permute_kwargs
-    plot_kwargs = {} if plot_kwargs is None else plot_kwargs
+    fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
+    colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
+    permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
+    plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
 
     if isinstance(colocalization_method, str):
         colocalization_method = [colocalization_method]
@@ -1041,8 +1041,8 @@ def correlate_within_region(x,
     """
     verbose = set_log(lgr, verbose)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
-    fit_kwargs = {} if fit_kwargs is None else fit_kwargs
-    correlate_kwargs = {} if correlate_kwargs is None else correlate_kwargs
+    fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
+    correlate_kwargs = {} if correlate_kwargs is None else dict(correlate_kwargs)
 
     # 1D-covariate detection: a Series/1D array/list, or a single-column DataFrame/
     # (n_subjects, 1) array, is a subject-length covariate, never a single brain map
@@ -1299,18 +1299,18 @@ def xsea(y,
     """
     verbose = set_log(lgr, verbose)
     # kwarg dicts
-    fetch_x_kwargs = {} if fetch_x_kwargs is None else fetch_x_kwargs
+    fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     if binary_y:
         init_kwargs.setdefault("binary_y", True)
     if colocalization_method is None:
         colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
-    fit_kwargs = {} if fit_kwargs is None else fit_kwargs
-    clean_y_kwargs = {} if clean_y_kwargs is None else clean_y_kwargs
-    colocalize_kwargs = {} if colocalize_kwargs is None else colocalize_kwargs
-    permute_kwargs = {} if permute_kwargs is None else permute_kwargs
-    correct_p_kwargs = {} if correct_p_kwargs is None else correct_p_kwargs
-    plot_kwargs = {} if plot_kwargs is None else plot_kwargs
+    fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
+    clean_y_kwargs = {} if clean_y_kwargs is None else dict(clean_y_kwargs)
+    colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
+    permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
+    correct_p_kwargs = {} if correct_p_kwargs is None else dict(correct_p_kwargs)
+    plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
 
     # GET THE BACKGROUND
     if permute_sets:

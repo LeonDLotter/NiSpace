@@ -203,7 +203,7 @@ def test_full_window_matches_plain_colocalize_mlr(synthetic_nispace):
     dist_mat = _index_dist_mat(n_parcels)
 
     nsp.colocalize(method="mlr", verbose=False)
-    global_r2 = nsp.colocalize(method="mlr", store=False, verbose=False, r_to_z=False,
+    global_r2 = nsp.colocalize(method="mlr", store=False, verbose=False,
                                force_dict=True)["r2"]
 
     res = diagnostics.local_colocalization(nsp, k=n_parcels, dist_mat=dist_mat,

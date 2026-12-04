@@ -625,8 +625,7 @@ def test_permute_groups_dependent_and_deprecated_paired_alias(rng, caplog):
     nsp.permute(what="groups", n_perm=10, groups_dependent=True, seed=1, verbose=False)
     p_new = nsp.get_p_values(verbose=False)
     with caplog.at_level(logging.WARNING, logger="nispace"):
-        nsp.permute(what="groups", n_perm=10, groups_paired=True, seed=1, maps_use_existing=False,
-                    verbose=False)
+        nsp.permute(what="groups", n_perm=10, groups_paired=True, seed=1, verbose=False)
     assert "renamed to 'groups_dependent'" in caplog.text and "removed in NiSpace 0.2.0" in caplog.text
     pd.testing.assert_frame_equal(nsp.get_p_values(verbose=False), p_new)
     with pytest.raises(TypeError, match="not both"):
