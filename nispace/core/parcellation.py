@@ -129,7 +129,6 @@ class Parcellation:
     Typical construction:
     - Custom parcellations  → `Parcellation.from_path(...)`
     - Integrated library    → `Parcellation.from_nispace_library(...)`
-    - Legacy (deprecated)   → `Parcellation(...).fit()`
 
     Attributes
     ----------
@@ -174,11 +173,7 @@ class Parcellation:
 
     def __init__(
         self,
-        # legacy single-space init (kept for backward compat)
-        parcellation=None, space=None, labels=None, resolution=None,
-        hemi=None, symmetric=False,
-        labels_lh=None, labels_rh=None, labels_img_lh=None, labels_img_rh=None,
-        idc_lh=None, idc_rh=None, dist_mat=None, spin_mat=None, name=None,
+        labels=None, symmetric=False, name=None,
         # multi-space / combined
         level=None, is_combined=False, cx_name=None, sc_name=None,
         # hemisphere prefix strings used by make_bilateral / _bilateral_labels_match
@@ -190,32 +185,15 @@ class Parcellation:
         classmethod constructors populate a fully-fitted, multi-space
         instance in one step (loading images, inferring space/level/hemi,
         validating); this bare constructor only sets up empty per-space
-        stores plus, optionally, legacy single-space state that requires a
-        follow-up call to :meth:`fit` to actually populate. It exists for
-        backward compatibility with pre-multi-space code that constructed a
-        `Parcellation` directly from arrays.
+        stores, which the constructors then fill.
 
         Parameters
         ----------
-        parcellation : str, Path, nib.Nifti1Image, nib.GiftiImage, or tuple, optional
-            Legacy single-space image source. Only consumed by :meth:`fit`;
-            ignored by the classmethod constructors.
-        space : str, optional
-            Space name for the legacy single-space path.
         labels : sequence of str, optional
             Parcel label strings, ``labels[i]`` ↔ 1-based image value ``i + 1``.
-        resolution : str, optional
-            Legacy resolution/density override for the legacy single-space path.
-        hemi : str or sequence of str, optional
-            Legacy hemisphere override for the legacy single-space path.
         symmetric : bool, default False
             Whether LH/RH parcels are geometrically symmetric (label-matchable
             via `lh_prefix`/`rh_prefix`). Required for :meth:`make_bilateral`.
-        labels_lh, labels_rh, labels_img_lh, labels_img_rh, idc_lh, idc_rh : optional
-            Legacy per-hemisphere label/index overrides, applied verbatim by
-            :meth:`fit` instead of being computed from the image.
-        dist_mat, spin_mat : optional
-            Legacy single-space distance/spin matrix, consumed by :meth:`fit`.
         name : str, optional
             Identifier used in log messages.
         level : {"cortex", "subcortex", "combined"}, optional
@@ -276,21 +254,7 @@ class Parcellation:
         self._selected_hemi = None   # "L" or "R" after select_hemi()
 
         # --- active context (set by NiSpace.fit via set_active_space) ---
-        self._space = space  # may be None until activated
-
-        # ---- legacy single-space init support ----
-        self._legacy_source  = parcellation
-        self._legacy_hemi    = hemi
-        self._legacy_dist_mat = dist_mat
-        self._legacy_spin_mat = spin_mat
-        self._legacy_res     = resolution
-        # partial idc / labels provided at __init__ time (legacy API)
-        self._legacy_idc_lh  = idc_lh
-        self._legacy_idc_rh  = idc_rh
-        self._legacy_labels_lh  = labels_lh
-        self._legacy_labels_rh  = labels_rh
-        self._legacy_labels_img_lh = labels_img_lh
-        self._legacy_labels_img_rh = labels_img_rh
+        self._space = None  # None until activated
 
     # ------------------------------------------------------------------
     # Class-method constructors
@@ -708,67 +672,6 @@ class Parcellation:
         return p
 
     # ------------------------------------------------------------------
-    # Legacy fit() — keeps backward compat for Parcellation(...).fit()
-    # ------------------------------------------------------------------
-
-    def fit(self):
-        """Single-space fit from legacy __init__ arguments (backward compat).
-
-        Loads the image passed as ``parcellation=`` at construction time,
-        applies any legacy per-hemisphere overrides (`idc_lh`/`idc_rh`,
-        `labels_lh`/`labels_rh`, etc.), and activates that one space.
-
-        Notes
-        -----
-        Legacy method, predating the multi-space `from_path`/
-        `from_nispace_library` classmethod constructors. New code should use
-        those instead of ``Parcellation(...).fit()``.
-
-        Returns
-        -------
-        self
-        """
-        if self._legacy_source is None:
-            lgr.warning("Parcellation.fit() called but no source image was provided.")
-            return self
-
-        img  = load_img(self._legacy_source)
-        space = self._space if self._space is not None else _img_space_for_neuromaps(img)
-
-        # load legacy dist_mat / spin_mat
-        dm = load_distmat(self._legacy_dist_mat) if self._legacy_dist_mat is not None else None
-        sm = self._legacy_spin_mat  # already loaded or None
-
-        # populate
-        self.add_space(space, image=img, dist_mat=dm, spin_mat=sm)
-
-        # apply legacy idc / labels if provided externally at init time
-        if self._legacy_idc_lh is not None or self._legacy_idc_rh is not None:
-            self._idc_byhemi_dict[space] = {
-                "L": self._legacy_idc_lh,
-                "R": self._legacy_idc_rh,
-            }
-        if self._legacy_labels_lh is not None or self._legacy_labels_rh is not None:
-            self._labels_byhemi_dict[space] = {
-                "L": self._legacy_labels_lh,
-                "R": self._legacy_labels_rh,
-            }
-        if self._legacy_labels_img_lh is not None or self._legacy_labels_img_rh is not None:
-            self._labels_img_byhemi_dict[space] = {
-                "L": self._legacy_labels_img_lh,
-                "R": self._legacy_labels_img_rh,
-            }
-
-        # infer level
-        if self._level is None:
-            is_surf = isinstance(img, (nib.GiftiImage, tuple))
-            self._level = "cortex" if is_surf else "unknown"
-
-        self._fit_space(space)
-        self._space = space
-        return self
-
-    # ------------------------------------------------------------------
     # Space management
     # ------------------------------------------------------------------
 
@@ -882,15 +785,14 @@ class Parcellation:
         self._labels_img_dict[space] = labels_img
 
         # resolution
-        res = self._legacy_res if self._legacy_res is not None \
-            else _img_density_for_neuromaps(img)
+        res = _img_density_for_neuromaps(img)
         self._resolution_dict[space] = res
 
         # hemi
         if is_surf and not is_uni:
             hemi = ("L", "R")
         elif is_uni:
-            h = self._selected_hemi or self._legacy_hemi or "L"
+            h = self._selected_hemi or "L"
             hemi = (h,) if isinstance(h, str) else tuple(h)
         else:
             hemi = None
@@ -901,9 +803,9 @@ class Parcellation:
             self._labels = labels_img.astype(str)
 
         # idc_byhemi
-        # use pre-populated values from legacy init if available, else compute
+        # already fitted (e.g. repeated activation): keep the stored indices
         if space in self._idc_byhemi_dict and self._idc_byhemi_dict[space]["L"] is not None:
-            pass  # already set by add_space from legacy path
+            pass
         elif self._bilateral and not is_uni:
             # bilateral: both hemispheres share the same parcel indices 0..N_lh-1
             idc_both = np.arange(len(self._labels))
@@ -2006,37 +1908,6 @@ class Parcellation:
             # combined: return (cx_method, sc_method)
             return (result[0][1], result[1][1])
         return result[1]
-
-    # ------------------------------------------------------------------
-    # Distance-matrix helper (kept for api._get_dist_mat compat)
-    # ------------------------------------------------------------------
-
-    def get_dist_mat_legacy(self, resample=2, centroids=False, n_proc=1, recalculate=False):
-        """Backward-compat wrapper used by api._get_dist_mat.
-
-        Parameters
-        ----------
-        resample, centroids, n_proc : see :meth:`get_dist_mat`
-        recalculate : bool, default False
-            If True, ignore any cached distance matrix for the active space
-            and recompute it.
-
-        Returns
-        -------
-        np.ndarray or tuple of np.ndarray
-            The distance matrix for the active space.
-
-        Notes
-        -----
-        Kept only for `api.py`'s internal `_get_dist_mat` compatibility
-        helper. New code should call :meth:`get_dist_mat` directly.
-        """
-        if self._dist_mat is not None and not recalculate:
-            return self._dist_mat
-        return self.get_dist_mat(
-            space=self._space, compute_if_missing=True,
-            resample=resample, centroids=centroids, n_proc=n_proc,
-        )
 
     # ------------------------------------------------------------------
     # Validation
