@@ -127,6 +127,23 @@ def test_permute_groups_rejects_maps_options(rng):
         nsp.permute(what="groups", n_perm=5, maps_use_existing=False, verbose=False)
 
 
+def test_permute_groups_after_transform_points_to_transform_y(rng):
+    # groups= in permute() only matters when permute() runs transform_y() itself; after
+    # colocalize() the labels from transform_y() are used, so passing them raises and the
+    # message names transform_y() (not colocalize(), where they would also do nothing)
+    from nispace import NiSpace
+    cols = [f"p{i}" for i in range(20)]
+    groups = np.array(["a"] * 8 + ["b"] * 8)
+    nsp = NiSpace(x=pd.DataFrame(rng.normal(size=(2, 20)), columns=cols),
+                  y=pd.DataFrame(rng.normal(size=(16, 20)), columns=cols),
+                  parcellation=None, standardize=False, n_proc=1, verbose=False).fit()
+    nsp.transform_y("hedges(a,b)", groups=groups, verbose=False)
+    nsp.colocalize(method="pearson", verbose=False)
+    with pytest.raises(ValueError, match=r"\['groups'\].*transform_y\(\) itself"):
+        nsp.permute(what="groups", groups=groups, n_perm=5, verbose=False)
+    nsp.permute(what="groups", n_perm=5, seed=1, verbose=False)
+
+
 def test_permute_pasta_option_typo_raises(synthetic_nispace):
     synthetic_nispace.colocalize(method="pearson", verbose=False)
     with pytest.raises(TypeError, match=r"permute\(maps_method='pasta'\).*did you mean 'maps_nugget'"):

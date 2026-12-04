@@ -19,6 +19,7 @@ Options:
 
 import argparse
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ from typing import List, Optional
 import nbformat
 from nbformat.v4 import new_code_cell
 from nbconvert.preprocessors import ExecutePreprocessor, CellExecutionError
+from traitlets.config import Config
 
 # Injected as the very first cell before any NiSpace import so that
 # 'from tqdm.auto import tqdm' in NiSpace modules binds our subclass.
@@ -91,12 +93,18 @@ def _run_notebook(nb_path: Path, kernel: Optional[str], timeout: int) -> _NBResu
             nb = nbformat.read(f, as_version=4)
 
         k = kernel or nb.get("metadata", {}).get("kernelspec", {}).get("name", "python3")
-        ep = ExecutePreprocessor(timeout=timeout, kernel_name=k)
         nb.cells.insert(0, new_code_cell(source=_TQDM_PATCH_CODE))
-        try:
-            ep.preprocess(nb, {"metadata": {"path": str(nb_path.parent)}})
-        finally:
-            nb.cells.pop(0)
+        # IPC (Unix socket) transport instead of TCP: ipykernel >= 7 warns about
+        # unencrypted TCP; the socket files live in a temporary directory
+        with tempfile.TemporaryDirectory(prefix="nispace-nb-") as ipc_dir:
+            config = Config()
+            config.KernelManager.transport = "ipc"
+            config.KernelManager.ip = str(Path(ipc_dir) / "kernel")
+            ep = ExecutePreprocessor(timeout=timeout, kernel_name=k, config=config)
+            try:
+                ep.preprocess(nb, {"metadata": {"path": str(nb_path.parent)}})
+            finally:
+                nb.cells.pop(0)
 
         with open(nb_path, "w") as f:
             nbformat.write(nb, f)

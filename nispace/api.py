@@ -3485,6 +3485,14 @@ class NiSpace:
             _stored = self._coloc_kwargs_by_method.get(method, {})
             _differ = sorted(k for k, v in kwargs.items()
                              if k not in _stored or repr(_stored[k]) != repr(v))
+            _group_keys = [k for k in _differ if k in ("groups", "subjects")]
+            if _group_keys:
+                lgr.critical_raise(
+                    f"permute() got {_group_keys}, which are only used when permute() has to "
+                    "run transform_y() itself. The colocalization was already run, so the "
+                    "group labels given to transform_y() are used. Remove "
+                    f"{_group_keys} here; to change the groups, re-run transform_y() and "
+                    "colocalize().", ValueError)
             if _differ:
                 lgr.critical_raise(
                     f"'{method}' colocalization was already run; permute() tests that result, "
