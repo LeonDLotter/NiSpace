@@ -1962,9 +1962,11 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
     null_check : bool, default True
         Run the null-degeneracy check (needs a parcellation and a Moran null: the stored maps
         null if ``permute("maps")`` ran, else the parcellation's default null). Skipped after
-        ``permute("groups")``.
+        ``permute("groups")``, and for blocks with another null method (a note is logged),
+        e.g. the cortex under the Cornblath spin default of surface parcellations: the check
+        describes Moran's sign flips of eigenvectors, which spin tests do not use.
     n_mem : int, default 15
-        Number of MEMs per block (NiSpace's Moran null default).
+        Number of MEMs per block (the default of NiSpace's Moran null).
     delta_threshold, loading_threshold, mem_share_threshold : float
         Flag thresholds, see above.
     space : str, optional

@@ -215,12 +215,44 @@ def test_maxT_raises_for_pasta_only(data):
         nsp.correct_p("maxT")
 
 
-def test_multiple_y_not_pooled(data):
+def test_multiple_y_not_pooled(data, caplog):
     X, Y, coords, _ = data
     nsp = _nsp(X, Y)
-    p = _pasta_p(nsp, coords, pooled_p="mean")
+    with caplog.at_level(logging.WARNING):
+        p = _pasta_p(nsp, coords, pooled_p="mean")
     assert list(p.index) == list(Y.index)
     pd.testing.assert_frame_equal(nsp.get_p_values(), p)
+    # the warning points to the explicit route for a pooled test
+    assert "pooled_p is not applied" in caplog.text
+    assert "transform_y('mean(y)')" in caplog.text and "standardize='xyz'" in caplog.text
+
+
+def test_multiple_y_auto_logs_mean_map_hint(data, caplog):
+    X, Y, coords, _ = data
+    nsp = _nsp(X, Y)
+    with caplog.at_level(logging.INFO):
+        nsp.permute("maps", maps_method="pasta", maps_coords=coords, verbose=True)
+    assert "transform_y('mean(y)')" in caplog.text
+    assert "pooled_p is not applied" not in caplog.text
+
+
+def test_mean_map_route_for_pooled_test(data):
+    """The documented route: z-score Y, average with transform_y("mean(y)"), test with
+    PaSTA. One p-value per X map, equal to PaSTA on the mean of the z-scored Y maps."""
+    X, Y, coords, lh = data
+    nsp = NiSpace(x=X, y=Y, parcellation=None, standardize="xyz", verbose=False,
+                  n_proc=1).fit()
+    nsp.transform_y("mean(y)")
+    nsp.colocalize("pearson")
+    p = _pasta_p(nsp, coords)
+    assert p.shape == (1, 3)
+    y_mean = nsp.get_y(Y_transform="mean(y)")
+    # the transformed Y is the mean of the per-map z-scored Y (up to scale)
+    y_z = (Y - Y.mean(axis=1).to_numpy()[:, None]) / Y.std(axis=1).to_numpy()[:, None]
+    assert np.corrcoef(y_mean.to_numpy().ravel(), y_z.mean(axis=0))[0, 1] == pytest.approx(1)
+    for i_x in range(3):
+        ref = pasta.pasta_bilateral(_f32(nsp.get_x())[i_x], _f32(y_mean)[0], lh, coords).pef
+        assert p.iloc[0, i_x] == pytest.approx(ref, rel=1e-5)
 
 
 @pytest.mark.parametrize("method, with_z, match", [("pearson", True, "Z regressed out"),

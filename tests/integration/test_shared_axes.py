@@ -17,6 +17,14 @@ def dk_axes():
     return fetch_axes("DesikanKilliany", "all", verbose=False)
 
 
+@pytest.fixture
+def moran_default(monkeypatch):
+    """Moran as the parcellations' default null. The degeneracy check is defined for Moran nulls
+    only; the default for cortical surface parcellations is Cornblath (spin), which it skips."""
+    monkeypatch.setattr("nispace.core.parcellation._NULL_DEFAULT_CX_SURF", "moran")
+    monkeypatch.setattr("nispace.core.parcellation._NULL_DEFAULT_COMBINED", ("moran", "moran"))
+
+
 def _z(v):
     return (v - v.mean()) / v.std()
 
@@ -105,6 +113,7 @@ def test_pooled_row_for_multiple_y(rng, dk_axes):
 
 # --- null degeneracy --------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("moran_default")
 def test_null_degeneracy_flags_shared_dominant_gradient(rng, dk_axes):
     """Gradient X vs gradient Y: one MEM term -> flagged. Broad-spectrum (noise) X vs noise Y:
     many comparable terms -> not flagged. (A noise X vs a pure-gradient Y IS degenerate: the
@@ -131,6 +140,7 @@ def _sarle(r):
 
 
 @pytest.mark.parametrize("parc,n", [("DesikanKilliany", N_DK), ("Schaefer100+TianS1", 116)])
+@pytest.mark.usefixtures("moran_default")
 def test_null_degeneracy_predicts_bimodal_null(rng, parc, n):
     """The flag must mean what it says: the actual Moran null of a flagged pair is bimodal,
     the null of an unflagged pair is not (per-hemisphere and cortex/subcortex blocks)."""
@@ -151,6 +161,7 @@ def test_null_degeneracy_predicts_bimodal_null(rng, parc, n):
         assert (_sarle(r) > 0.555) == expect_bimodal
 
 
+@pytest.mark.usefixtures("moran_default")
 def test_null_degeneracy_uses_permuted_maps_own_parcels(rng, dk_axes):
     """MEMs are fit on the permuted map's own finite parcels, like generate_null_maps(), not on
     the parcels finite in X and Y. Here X (fixed side) has NaN parcels and Y is permuted: the
@@ -177,6 +188,7 @@ def test_null_degeneracy_uses_permuted_maps_own_parcels(rng, dk_axes):
         assert (_sarle(r) > 0.555) == expect_bimodal
 
 
+@pytest.mark.usefixtures("moran_default")
 def test_drop_nan_matches_by_parcel_label(rng):
     """NiSpace(drop_nan=True) keeps a subset of parcels: axes and null blocks are selected by
     label. Attribution equals the run without dropping (NaN parcels are excluded there too)."""
@@ -201,6 +213,7 @@ def test_drop_nan_matches_by_parcel_label(rng):
 
 
 @pytest.mark.parametrize("parc,n", [("DesikanKilliany", N_DK), ("Schaefer100+TianS1", 116)])
+@pytest.mark.usefixtures("moran_default")
 def test_msr_signs_shared_across_blocks(rng, parc, n):
     """shared_axes() assumes generate_null_maps() draws the same MSR sign sequence in every
     null block (same seed per hemisphere / cortex / subcortex) and sums those terms. If the
@@ -237,6 +250,7 @@ def test_null_check_skipped_for_groups_permutation(rng):
 
 # --- combined parcellation --------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("moran_default")
 def test_combined_parcellation_blocks_and_partial_coverage(rng):
     n = 116  # Schaefer100 + TianS1
     nsp = _nsp(rng.normal(size=(2, n)), rng.normal(size=(1, n)), parc="Schaefer100+TianS1")
@@ -248,6 +262,25 @@ def test_combined_parcellation_blocks_and_partial_coverage(rng):
     assert any(b.startswith("cortex") for b in blocks) and "subcortex" in blocks
 
 
+def test_null_check_skips_cortex_under_cornblath_default(rng, caplog):
+    """The real defaults: Cornblath for a cortical surface parcellation (no Moran block, no
+    degeneracy table) and Cornblath + Moran for cortex + subcortex (subcortex block only)."""
+    with caplog.at_level("INFO"):
+        res = shared_axes(_nsp(rng.normal(size=(1, N_DK)), rng.normal(size=(1, N_DK))),
+                          axes=["gm"], verbose=True)
+    assert res["settings"]["null_method"] == "cornblath"
+    assert res["settings"]["null_blocks"] == {}
+    assert res["null_degeneracy"] is None and res["null_spectrum"] is None
+    assert any("'cornblath' is not a Moran null, skipped" in r.message for r in caplog.records)
+
+    n = 116  # Schaefer100 + TianS1
+    res = shared_axes(_nsp(rng.normal(size=(1, n)), rng.normal(size=(1, n)),
+                           parc="Schaefer100+TianS1"), axes=["gm"])
+    assert res["settings"]["null_method"] == ("cornblath", "moran")
+    assert set(res["null_spectrum"]["block"]) == {"subcortex"}
+    assert res["settings"]["null_blocks"] == {"subcortex": 16}
+
+
 def test_default_axes_and_return_keys(rng):
     res = shared_axes(_nsp(rng.normal(size=(1, N_DK)), rng.normal(size=(1, N_DK))))
     assert res["settings"]["axes"] == ["gm", "radial", "ap", "si", "saaxis", "fcgradient1",
@@ -257,6 +290,7 @@ def test_default_axes_and_return_keys(rng):
     assert res["components"] is None
 
 
+@pytest.mark.usefixtures("moran_default")
 def test_set_indexed_x_checked_per_map(rng):
     """Collections return X with a (set, map) index even without XSEA (e.g. fetch_reference(
     "pet", collection="OnePerTarget-Sets")). Regression: shared_axes() used to refuse such X; maps

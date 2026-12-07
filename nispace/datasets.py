@@ -364,7 +364,7 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
         (requires a symmetric parcellation).
     load_dist_mat, load_spin_mat : bool, default False
         Load the distance / spin-rotation matrices right away. Otherwise they are
-        loaded on first use (spin matrices can be several GB).
+        loaded on first use.
     overwrite : bool, default False
         Re-download files even if already cached locally.
     check_file_hash : bool, default True

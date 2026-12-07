@@ -3,9 +3,12 @@ _SPACE_DEFAULT_SURF = "fsLR"
 
 _PARC_DEFAULT = "Yan200"
 
-_NULL_DEFAULT_COMBINED = ("moran", "moran")  # combined (cx+sc): (cx_method, sc_method)
-_NULL_DEFAULT_CX_SURF  = "moran"             # cortex-only with a surface space (e.g. fsLR)
-_NULL_DEFAULT_CX_VOL   = "moran"             # cortex-only, MNI-only
+# Default null methods (bench1-1: Cornblath spins are best calibrated for cortical surface
+# parcellations, as in Markello & Misic 2021; Moran where no cortical surface is available)
+_NULL_DEFAULT_COMBINED     = ("cornblath", "moran")  # cx+sc with a cortical surface: (cx, sc)
+_NULL_DEFAULT_COMBINED_VOL = ("moran", "moran")      # cx+sc without a cortical surface
+_NULL_DEFAULT_CX_SURF      = "cornblath"             # with a surface space (e.g. fsLR)
+_NULL_DEFAULT_CX_VOL       = "moran"                 # no surface space (volume-only, subcortex)
 
 _COLOC_METHODS = {
     "pearson": ["rho"],

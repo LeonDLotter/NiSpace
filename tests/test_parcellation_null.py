@@ -10,6 +10,7 @@ import pytest
 from nispace.core.parcellation import Parcellation
 from nispace.core.constants import (
     _NULL_DEFAULT_COMBINED,
+    _NULL_DEFAULT_COMBINED_VOL,
     _NULL_DEFAULT_CX_SURF,
     _NULL_DEFAULT_CX_VOL,
 )
@@ -26,25 +27,45 @@ class _MockParc(Parcellation):
     - self._images  (dict keyed by space name → spaces property reads from this)
     - self._is_combined
     - self._bilateral
+    - self._cx_surface (combined: cortical surface spaces)
     No super().__init__() call — avoids data-repo access entirely.
     """
-    def __init__(self, spaces, is_combined, bilateral):
+    def __init__(self, spaces, is_combined, bilateral, cx_surface=None):
         self._images = {s: None for s in spaces}
         self._is_combined = is_combined
         self._bilateral = bilateral
+        self._cx_surface = cx_surface or {}
 
 
-def _mock_parc(spaces, is_combined, bilateral):
-    return _MockParc(spaces, is_combined, bilateral)
+def _mock_parc(spaces, is_combined, bilateral, cx_surface=None):
+    return _MockParc(spaces, is_combined, bilateral, cx_surface)
+
+
+CX_SURF = {"fsLR": {}, "fsaverage": {}}
 
 
 # ---------------------------------------------------------------------------
 # get_null_space: combined parcellations
 # ---------------------------------------------------------------------------
 
+def test_combined_default_depends_on_cortical_surface():
+    """Combined: Cornblath on the cortex if a cortical surface exists, else Moran."""
+    assert _NULL_DEFAULT_COMBINED == ("cornblath", "moran")
+    assert _NULL_DEFAULT_COMBINED_VOL == ("moran", "moran")
+    assert _NULL_DEFAULT_CX_SURF == "cornblath" and _NULL_DEFAULT_CX_VOL == "moran"
+    mni = "MNI152NLin6Asym"
+    with_surf = _mock_parc([mni], is_combined=True, bilateral=False, cx_surface=CX_SURF)
+    assert with_surf.get_null_space() == ((mni, "cornblath"), (mni, "moran"))
+    assert with_surf.default_null_method == ("cornblath", "moran")
+    no_surf = _mock_parc([mni], is_combined=True, bilateral=False)
+    assert no_surf.get_null_space() == ((mni, "moran"), (mni, "moran"))
+    # bilateral relabeling: spins cannot be used
+    bil = _mock_parc([mni], is_combined=True, bilateral=True, cx_surface=CX_SURF)
+    assert bil.default_null_method == ("moran", "moran")
+
+
 def test_combined_tuple_default_returns_nested_tuple():
-    # _NULL_DEFAULT_COMBINED is ("moran","moran") — should give nested tuple
-    p = _mock_parc(["MNI152NLin6Asym"], is_combined=True, bilateral=False)
+    p = _mock_parc(["MNI152NLin6Asym"], is_combined=True, bilateral=False, cx_surface=CX_SURF)
     result = p.get_null_space()
     if isinstance(_NULL_DEFAULT_COMBINED, tuple):
         assert isinstance(result, tuple) and len(result) == 2
@@ -65,7 +86,7 @@ def test_combined_tuple_default_returns_nested_tuple():
 def test_combined_string_default_returns_flat_tuple(monkeypatch):
     import nispace.core.parcellation as parc_mod
     monkeypatch.setattr(parc_mod, "_NULL_DEFAULT_COMBINED", "moran")
-    p = _mock_parc(["MNI152NLin6Asym"], is_combined=True, bilateral=False)
+    p = _mock_parc(["MNI152NLin6Asym"], is_combined=True, bilateral=False, cx_surface=CX_SURF)
     result = p.get_null_space()
     assert not isinstance(result[0], tuple)
     space, method = result
@@ -87,7 +108,7 @@ def test_combined_mni_space_priority():
 def test_combined_fallback_to_mni2009(monkeypatch):
     import nispace.core.parcellation as parc_mod
     monkeypatch.setattr(parc_mod, "_NULL_DEFAULT_COMBINED", "moran")
-    p = _mock_parc(["MNI152NLin2009cAsym"], is_combined=True, bilateral=False)
+    p = _mock_parc(["MNI152NLin2009cAsym"], is_combined=True, bilateral=False, cx_surface=CX_SURF)
     space, _ = p.get_null_space()
     assert space == "MNI152NLin2009cAsym"
 

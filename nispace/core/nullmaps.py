@@ -51,7 +51,7 @@ class NullMaps:
         If given, data is cast to this dtype on construction.
     null_method : str, optional
         The method that generated these nulls.
-        Spatial: ``"moran"`` / ``"msr"`` (default), ``"variomoran"`` / ``"variomsr"``,
+        Spatial: ``"moran"`` / ``"msr"``, ``"variomoran"`` / ``"variomsr"``,
         ``"random"``, ``"burt2018"``, ``"burt2020"``,
         ``"cornblath"`` / ``"spin"``, ``"alexander_bloch"``, ``"vasa"``, ``"hungarian"``
         (and their aliases ``"brainspace"``, ``"brainsmash"``, ``"variogram"``).

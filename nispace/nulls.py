@@ -14,7 +14,8 @@ from .utils.utils import tqdm
 
 _SurfPair = namedtuple("_SurfPair", ["L", "R"])
 
-# import Moran spectral randomization functions, copied from brainspace, as our default null
+# import Moran spectral randomization functions, copied from brainspace (default null without
+# a cortical surface)
 # model. brainspace was removed as an dependency because it installs vtk, which is a large 3d
 # rendering library that NiSpace does not use.
 from ._brainspace_moran import moran_randomization, compute_mem
@@ -942,46 +943,232 @@ def generate_baum_spins(parc, parc_space, n_perm=1000, seed=None, n_proc=1):
 
 
 
-def _cornblath_T_hemi(src_labels, dst_labels, n_parc, dtype):
-    """One hemisphere's Cornblath weights for one rotation.
+_CORNBLATH_FILE_FORMAT = "nispace-cornblath-1"
+
+
+class CornblathMatrix:
+    """Cornblath transition weights of one hemisphere for ``n_perm`` rotations, stored sparse.
+
+    For rotation k, ``T_k[j, i]`` is the fraction of parcel j's vertices whose rotated source
+    vertex lies in parcel i (sources in the medial wall are left out). Each row sums to 1, or
+    to 0 when all vertices of parcel j receive medial wall. The matrices are stacked as rows
+    ``k * n_parcels`` to ``(k + 1) * n_parcels - 1`` of one CSR matrix of shape
+    ``(n_perm * n_parcels, n_parcels)``. A parcel receives data from only a few others, so
+    this takes a small fraction of the memory of the dense ``(n_perm, n_parcels, n_parcels)``
+    array. ``shape``, ``ndim`` and ``T[k]`` describe that dense equivalent.
+
+    The stored values need not be normalized: they are normalized per row when applied
+    (``generate_cornblath_mat`` stores the exact vertex counts, which also compress well).
+
+    Made by :func:`generate_cornblath_mat`, applied by :func:`apply_cornblath_mat`.
+
+    Parameters
+    ----------
+    csr : scipy.sparse array or matrix
+        Stacked non-negative weights or vertex counts, shape ``(n_perm * n_parcels, n_parcels)``.
+    n_perm : int
+        Number of rotations.
+    """
+
+    ndim = 3
+
+    def __init__(self, csr, n_perm):
+        from scipy import sparse
+        csr = sparse.csr_array(csr)
+        n_perm = int(n_perm)
+        if csr.shape[0] != n_perm * csr.shape[1]:
+            raise ValueError(f"CornblathMatrix: {csr.shape[0]} rows do not match n_perm={n_perm} "
+                             f"x n_parcels={csr.shape[1]}.")
+        if csr.nnz and csr.data.min() < 0:
+            raise ValueError("CornblathMatrix: weights must not be negative.")
+        self.csr = csr
+        self.n_perm = n_perm
+        self.n_parcels = csr.shape[1]
+
+    @property
+    def shape(self):
+        return (self.n_perm, self.n_parcels, self.n_parcels)
+
+    @property
+    def nbytes(self):
+        return self.csr.data.nbytes + self.csr.indices.nbytes + self.csr.indptr.nbytes
+
+    def __len__(self):
+        return self.n_perm
+
+    def __getitem__(self, k):
+        """Dense (row-normalized) weights of rotation ``k`` (int), ``(n_parcels, n_parcels)``."""
+        k = range(self.n_perm)[k]
+        n = self.n_parcels
+        return self._normalized(self.csr[k * n:(k + 1) * n]).toarray()
+
+    def __repr__(self):
+        return (f"CornblathMatrix(n_perm={self.n_perm}, n_parcels={self.n_parcels}, "
+                f"nnz={self.csr.nnz}, {self.nbytes / 1e6:.1f} MB)")
+
+    @staticmethod
+    def _normalized(csr):
+        rs = np.asarray(csr.sum(axis=1), dtype=np.float64).ravel()
+        scale = np.divide(1.0, rs, out=np.zeros_like(rs), where=rs > 0)
+        out = csr.astype(np.float64)
+        out.data *= np.repeat(scale, np.diff(out.indptr))
+        return out
+
+    @classmethod
+    def from_dense(cls, T):
+        """From a dense ``(n_perm, n_parcels, n_parcels)`` array of row-normalized weights.
+
+        Raises ``ValueError`` if rows do not sum to 1 (or 0): matrices made by NiSpace < 0.1.0
+        were normalized per source parcel (columns) and gave biased null maps.
+        """
+        from scipy import sparse
+        T = np.asarray(T)
+        if T.ndim != 3 or T.shape[1] != T.shape[2]:
+            raise ValueError("A dense Cornblath matrix must have shape "
+                             f"(n_perm, n_parcels, n_parcels); got {T.shape}.")
+        rs = T[:50].astype(np.float32).sum(axis=2)
+        if not np.all((np.abs(rs - 1) < 0.02) | (rs < 1e-6)):
+            lgr.critical_raise(
+                "Cornblath spin matrix has rows that do not sum to 1. It was made by "
+                "NiSpace < 0.1.0, which normalized it per source parcel and gave biased null "
+                "maps. Regenerate it with nulls.generate_cornblath_mat(), or update the "
+                "NiSpace data (the library parcellations' spin matrices were regenerated).",
+                ValueError)
+        n_perm, n, _ = T.shape
+        return cls(sparse.csr_array(T.reshape(n_perm * n, n).astype(np.float32)), n_perm)
+
+    @classmethod
+    def empty(cls, n_perm):
+        """Placeholder for a hemisphere without parcels."""
+        from scipy import sparse
+        return cls(sparse.csr_array((0, 0), dtype=np.float32), n_perm)
+
+    def to_dense(self):
+        """Dense row-normalized ``(n_perm, n_parcels, n_parcels)`` array (large for many
+        parcels)."""
+        return self._normalized(self.csr).toarray().reshape(self.shape)
+
+    def subset(self, n_perm):
+        """The first ``n_perm`` rotations."""
+        if n_perm > self.n_perm:
+            raise ValueError(f"Requested {n_perm} rotations, but only {self.n_perm} are stored.")
+        return CornblathMatrix(self.csr[:n_perm * self.n_parcels], n_perm)
+
+    def row_sums(self, n_perm=None):
+        """Row sums of the normalized weights, ``(n_perm, n_parcels)``: 1, or 0 for parcels
+        that receive only medial wall."""
+        T = self if n_perm is None else self.subset(min(n_perm, self.n_perm))
+        rs = np.asarray(T.csr.sum(axis=1), dtype=np.float64).reshape(T.n_perm, T.n_parcels)
+        return (rs > 0).astype(np.float64)
+
+    def apply(self, data):
+        """Null maps of one hemisphere's data (``n_parcels``,) -> ``(n_perm, n_parcels)``.
+
+        Each null value is the weighted mean of the rotated data; NaN parcels are left out
+        and the weights renormalized. Parcels that receive no (non-NaN) data are NaN.
+        """
+        d = np.asarray(data, dtype=np.float64)
+        if d.shape != (self.n_parcels,):
+            raise ValueError(f"Data has shape {d.shape}; the Cornblath matrix has "
+                             f"{self.n_parcels} parcels.")
+        valid = ~np.isnan(d)
+        num = self.csr @ np.where(valid, d, 0.0)
+        den = self.csr @ valid.astype(np.float64)
+        out = np.full(num.shape, np.nan)
+        np.divide(num, den, out=out, where=den > 0)
+        return out.reshape(self.n_perm, self.n_parcels)
+
+    def save(self, path):
+        """Save as a compressed ``.npz`` (read back with :meth:`load`).
+
+        Integer values (vertex counts, as made by :func:`generate_cornblath_mat`) are stored as
+        unsigned integers, other weights as float32; column indices as uint16 where possible.
+        """
+        c = self.csr
+        data = c.data
+        if np.all(data == np.round(data)) and (data.max(initial=0) < 2**32):
+            data = data.astype(np.uint16 if data.max(initial=0) < 2**16 else np.uint32)
+        else:
+            data = data.astype(np.float32)
+        row_nnz = np.diff(c.indptr)
+        np.savez_compressed(
+            path, format=np.array(_CORNBLATH_FILE_FORMAT), n_perm=np.array(self.n_perm),
+            n_parcels=np.array(self.n_parcels), data=data,
+            indices=c.indices.astype(np.uint16 if self.n_parcels <= 2**16 else np.uint32),
+            row_nnz=row_nnz.astype(np.uint16 if row_nnz.max(initial=0) < 2**16 else np.uint32))
+
+    @classmethod
+    def load(cls, path):
+        """Load from an ``.npz`` written by :meth:`save`."""
+        from scipy import sparse
+        with np.load(path, allow_pickle=False) as f:
+            if "format" not in f.files or str(f["format"]) != _CORNBLATH_FILE_FORMAT:
+                raise ValueError(f"{path} is not a NiSpace Cornblath matrix file "
+                                 f"('{_CORNBLATH_FILE_FORMAT}').")
+            n_perm, n = int(f["n_perm"]), int(f["n_parcels"])
+            data = f["data"].astype(np.float32)
+            indices = f["indices"].astype(np.int32)
+            indptr = np.concatenate([[0], np.cumsum(f["row_nnz"], dtype=np.int64)])
+        idx_dtype = np.int32 if len(data) < 2**31 else np.int64
+        csr = sparse.csr_array((data, indices.astype(idx_dtype), indptr.astype(idx_dtype)),
+                               shape=(n_perm * n, n))
+        return cls(csr, n_perm)
+
+
+def _as_cornblath_matrix(T):
+    """CornblathMatrix from a CornblathMatrix or a dense 3-D array; else ``None``."""
+    if isinstance(T, CornblathMatrix):
+        return T
+    if isinstance(T, np.ndarray) and T.ndim == 3:
+        return CornblathMatrix.from_dense(T)
+    return None
+
+
+def _cornblath_coo_hemi(src_labels, dst_labels, n_parc):
+    """One hemisphere's Cornblath vertex counts for one rotation, as ``(rows, cols, counts)``.
 
     ``dst_labels[v]`` is the parcel of vertex ``v`` and ``src_labels[v]`` the parcel of the
-    vertex that rotates onto ``v`` (1-based, 0 = medial wall). Returns ``T`` with
-    ``T[j, i]`` = fraction of parcel j's vertices whose rotated source lies in parcel i,
-    counting only sources outside the medial wall. Rows sum to 1, or to 0 when every vertex
-    of the parcel receives medial wall. ``T @ data`` is then the vertex-weighted mean of the
-    rotated data within each parcel, as in neuromaps' ``spin_data``.
+    vertex that rotates onto ``v`` (1-based, 0 = medial wall). Row j, column i holds the
+    number of parcel j's vertices whose rotated source lies in parcel i, counting only sources
+    outside the medial wall. Normalized per row and multiplied with the data, this gives the
+    vertex-weighted mean of the rotated data within each parcel, as in neuromaps'
+    ``spin_data``.
     """
     valid = (src_labels > 0) & (dst_labels > 0)
-    d = dst_labels[valid] - 1
-    s = src_labels[valid] - 1
-    # count in int64: float16 (used for stored matrices) cannot count beyond 2048
-    counts = np.bincount(d * n_parc + s, minlength=n_parc * n_parc).reshape(n_parc, n_parc)
-    row_sums = counts.sum(axis=1, keepdims=True)
-    T = np.divide(counts, row_sums, out=np.zeros(counts.shape), where=row_sums > 0)
-    return T.astype(dtype)
+    key = (dst_labels[valid].astype(np.int64) - 1) * n_parc + (src_labels[valid] - 1)
+    pairs, counts = np.unique(key, return_counts=True)
+    rows, cols = np.divmod(pairs, n_parc)
+    return rows, cols, counts
 
 
-def _build_cornblath_T_batch(spins_path, spins_shape, n_vert_lh,
-                             labels_lh, labels_rh, n_lh, n_rh, T_lh_path, T_rh_path, dtype,
-                             k_start, k_end):
-    """Worker: build T matrices for permutations [k_start, k_end) from memmaps."""
-    n_perm = spins_shape[1]
+def _cornblath_coo_batch(spins, n_vert_lh, labels_lh, labels_rh, n_lh, n_rh, ks):
+    """COO triplets of both hemispheres for rotations ``ks`` (columns of ``spins``).
+
+    Rows are offset by ``k * n_parcels`` (stacked layout of :class:`CornblathMatrix`).
+    """
+    out = {"L": ([], [], []), "R": ([], [], [])}
+    for k in ks:
+        col = spins[:, k]
+        for hemi, src, labels, n in (("L", labels_lh[col[:n_vert_lh]], labels_lh, n_lh),
+                                     ("R", labels_rh[col[n_vert_lh:] - n_vert_lh], labels_rh, n_rh)):
+            r, c, w = _cornblath_coo_hemi(src, labels, n)
+            out[hemi][0].append(r + k * n)
+            out[hemi][1].append(c)
+            out[hemi][2].append(w)
+    return {h: tuple(np.concatenate(a) if a else np.zeros(0) for a in v) for h, v in out.items()}
+
+
+def _build_cornblath_coo_batch(spins_path, spins_shape, n_vert_lh,
+                               labels_lh, labels_rh, n_lh, n_rh, k_start, k_end):
+    """Worker: COO triplets for rotations [k_start, k_end) from the vertex-spin memmap."""
     spins = np.memmap(spins_path, dtype=np.int32, mode="r", shape=spins_shape, order="F")
-    T_lh = np.memmap(T_lh_path, dtype=dtype, mode="r+", shape=(n_perm, n_lh, n_lh))
-    T_rh = np.memmap(T_rh_path, dtype=dtype, mode="r+", shape=(n_perm, n_rh, n_rh))
-    for k in range(k_start, k_end):
-        T_lh[k] = _cornblath_T_hemi(labels_lh[spins[:n_vert_lh, k]], labels_lh, n_lh, dtype)
-        T_rh[k] = _cornblath_T_hemi(labels_rh[spins[n_vert_lh:, k] - n_vert_lh], labels_rh,
-                                    n_rh, dtype)
-    T_lh.flush()
-    T_rh.flush()
-    return k_end - k_start
+    return _cornblath_coo_batch(spins, n_vert_lh, labels_lh, labels_rh, n_lh, n_rh,
+                                range(k_start, k_end))
 
 
 def generate_cornblath_mat(parc, parc_space, n_perm=1000, seed=None, n_proc=1,
                            dtype=np.float32, memmap_dir=None, batch_size=100,
-                           verbose=True):
+                           verbose=True, parc_hemi=None):
     """Generate Cornblath transition matrices (:cite:`cornblath2020`).
 
     The vertices of the spherical surface are rotated, and each parcel takes the
@@ -991,15 +1178,20 @@ def generate_cornblath_mat(parc, parc_space, n_perm=1000, seed=None, n_proc=1,
     parcel j's vertices receive medial wall, the row is 0 and the null value is NaN (see
     :func:`apply_cornblath_mat`). This reproduces neuromaps' ``spin_data`` / ``cornblath``.
 
-    Returns ``(T_lh, T_rh)`` arrays of shape
-    ``(n_perm, n_lh_parcels, n_lh_parcels)`` / ``(n_perm, n_rh_parcels, n_rh_parcels)``.
-    With *memmap_dir* these are ``np.memmap``-backed arrays (file-backed, low RAM footprint).
+    Returns ``(T_lh, T_rh)``, one :class:`CornblathMatrix` per hemisphere: sparse, with the
+    dense shape ``(n_perm, n_parcels_hemi, n_parcels_hemi)``. Save one with
+    ``T.save(path)`` and load it with ``CornblathMatrix.load(path)``.
+
+    .. versionchanged:: 0.1.0
+       Returns sparse :class:`CornblathMatrix` objects instead of dense arrays, and rows are
+       normalized per destination parcel (before: per source parcel, which biased the nulls).
 
     Parameters
     ----------
-    parc : tuple of two GiftiImage
-        Bilateral surface parcellation ``(lh, rh)``. Labels are 1-based and continue from
-        the left to the right hemisphere (0 = medial wall).
+    parc : tuple of two GiftiImage, or GiftiImage
+        Bilateral surface parcellation ``(lh, rh)`` or one hemisphere (then set
+        ``parc_hemi``). Label 0 is the medial wall; other labels are ordered by value
+        within each hemisphere (parcel order of the data).
     parc_space : str
         Surface space of ``parc`` (``"fsaverage"`` or ``"fsLR"``).
     n_perm : int, default=1000
@@ -1008,30 +1200,41 @@ def generate_cornblath_mat(parc, parc_space, n_perm=1000, seed=None, n_proc=1,
         Random seed.
     n_proc : int, default=1
         Number of processes for the rotations (and, with *memmap_dir*, for the matrices).
-    dtype : data-type, default=np.float32
-        dtype of the returned matrices.
+    dtype : {np.float32, np.float64}, default=np.float32
+        dtype of the stored values (exact vertex counts, normalized per row when applied).
     memmap_dir : path-like or None
-        Directory for temporary memmap files.  When set, vertex spin indices and both T
-        matrices are kept on disk rather than in RAM.  The vertex spin file is deleted
-        after the T-matrix loop; the T-matrix files persist until the caller deletes them
-        (or the directory is cleaned up, e.g. via ``tempfile.TemporaryDirectory``).
-        Recommended for large parcellations (n_lh > 200) or high n_perm (> 5000).
-        Required for multi-process parallelism of the T-matrix loop (``n_proc > 1``).
+        Directory for a temporary file with the vertex rotations (``n_vertices x n_perm``
+        int32), kept on disk rather than in RAM and deleted at the end. Recommended for
+        high n_perm (> 5000). Required for multi-process parallelism of the matrix step
+        (``n_proc > 1``).
     batch_size : int, default=100
         Rotations per parallel batch.
     verbose : bool, default=True
         Show progress bars.
+    parc_hemi : str or list of str, optional
+        Hemisphere (``"L"`` or ``"R"``) of a single-hemisphere ``parc``. The other
+        hemisphere's matrix then has no parcels.
     """
     import os
     import tempfile
+    from scipy import sparse
 
-    if not isinstance(parc, tuple):
+    if isinstance(parc, nib.GiftiImage):
+        h = parc_hemi[0] if isinstance(parc_hemi, (list, tuple)) and len(parc_hemi) == 1 else parc_hemi
+        if h not in ("L", "R"):
+            lgr.critical_raise("generate_cornblath_mat: a single-hemisphere parcellation needs "
+                               f"parc_hemi='L' or 'R'; got {parc_hemi!r}.", ValueError)
+        parc = (parc, None) if h == "L" else (None, parc)
+    if not (isinstance(parc, tuple) and len(parc) == 2 and any(p is not None for p in parc)):
         lgr.critical_raise(
-            "generate_cornblath_mat requires a bilateral surface parcellation tuple (lh_img, rh_img).",
-            ValueError)
+            "generate_cornblath_mat requires a surface parcellation: a tuple (lh_img, rh_img) "
+            "or a single GiftiImage with parc_hemi.", ValueError)
+    if np.dtype(dtype) not in (np.dtype(np.float32), np.dtype(np.float64)):
+        lgr.critical_raise(f"dtype must be float32 or float64 (sparse storage); got {dtype}.",
+                           ValueError)
     parc_lh, parc_rh = parc
 
-    density = _img_density_for_neuromaps(parc_lh)
+    density = _img_density_for_neuromaps(parc_lh if parc_lh is not None else parc_rh)
     atlas, _ = _get_surface_atlas(parc_space, density)
     spheres = atlas["sphere"]
 
@@ -1055,114 +1258,99 @@ def generate_cornblath_mat(parc, parc_space, n_perm=1000, seed=None, n_proc=1,
         out=all_spins, batch_size=batch_size, verbose=verbose,
     )  # (n_vert_total, n_perm)
 
-    # vertex → parcel label arrays (0 = medial wall, 1..n_parc = parcel, 1-based global)
-    labels_lh = parc_lh.agg_data().astype(int)
-    labels_rh_global = parc_rh.agg_data().astype(int)
-    n_lh = len(np.unique(labels_lh)) - 1
-    n_rh = len(np.unique(labels_rh_global)) - 1
-    labels_rh = np.where(labels_rh_global > 0, labels_rh_global - n_lh, 0)
+    # vertex → parcel label arrays per hemisphere: 0 = medial wall, 1..n = parcels in label
+    # order (= data order); a missing hemisphere has no parcels
+    def _hemi_labels(img, n_vert_hemi):
+        if img is None:
+            return np.zeros(n_vert_hemi, dtype=int), 0
+        lab = np.asarray(img.agg_data()).astype(int)
+        ids = np.unique(lab[lab > 0])
+        return np.where(lab > 0, np.searchsorted(ids, lab) + 1, 0), len(ids)
 
-    # allocate T matrices
-    if memmap_dir is not None:
-        _T_lh_fd, _T_lh_path = tempfile.mkstemp(suffix=".T_lh.dat", dir=memmap_dir)
-        _T_rh_fd, _T_rh_path = tempfile.mkstemp(suffix=".T_rh.dat", dir=memmap_dir)
-        os.close(_T_lh_fd); os.close(_T_rh_fd)
-        T_lh = np.memmap(_T_lh_path, dtype=dtype, mode="w+", shape=(n_perm, n_lh, n_lh))
-        T_rh = np.memmap(_T_rh_path, dtype=dtype, mode="w+", shape=(n_perm, n_rh, n_rh))
-    else:
-        T_lh = np.zeros((n_perm, n_lh, n_lh), dtype=dtype)
-        T_rh = np.zeros((n_perm, n_rh, n_rh), dtype=dtype)
+    labels_lh, n_lh = _hemi_labels(parc_lh, n_vert_lh)
+    labels_rh, n_rh = _hemi_labels(parc_rh, n_vert - n_vert_lh)
 
     from joblib import effective_n_jobs
     n_workers = effective_n_jobs(n_proc)
 
+    parts = []
     if n_workers > 1 and memmap_dir is not None:
         all_spins.flush()
         n_batches = (-(-n_perm // batch_size) if batch_size else n_workers)
         batches = [b for b in np.array_split(np.arange(n_perm), n_batches) if len(b) > 0]
         with tqdm(total=n_perm, desc="T-matrix", disable=not verbose) as pbar:
-            for r in Parallel(n_jobs=n_workers, prefer="processes",
-                              return_as="generator_unordered")(
-                delayed(_build_cornblath_T_batch)(
+            for b, r in zip(batches, Parallel(n_jobs=n_workers, prefer="processes",
+                                              return_as="generator")(
+                delayed(_build_cornblath_coo_batch)(
                     _spins_path, (n_vert, n_perm), n_vert_lh,
-                    labels_lh, labels_rh, n_lh, n_rh, _T_lh_path, _T_rh_path, dtype,
-                    int(b[0]), int(b[-1]) + 1,
+                    labels_lh, labels_rh, n_lh, n_rh, int(b[0]), int(b[-1]) + 1,
                 )
                 for b in batches
-            ):
-                pbar.update(r)
+            )):
+                parts.append(r)
+                pbar.update(len(b))
     else:
         for k in tqdm(range(n_perm), desc="T-matrix", disable=not verbose):
-            T_lh[k] = _cornblath_T_hemi(labels_lh[all_spins[:n_vert_lh, k]], labels_lh,
-                                        n_lh, dtype)
-            T_rh[k] = _cornblath_T_hemi(labels_rh[all_spins[n_vert_lh:, k] - n_vert_lh],
-                                        labels_rh, n_rh, dtype)
+            parts.append(_cornblath_coo_batch(all_spins, n_vert_lh, labels_lh, labels_rh,
+                                              n_lh, n_rh, [k]))
 
     # release vertex spin array and delete its backing file (no longer needed)
     if memmap_dir is not None:
         del all_spins
         os.unlink(_spins_path)
-        T_lh.flush()
-        T_rh.flush()
 
-    return T_lh, T_rh
+    out = []
+    for hemi, n in (("L", n_lh), ("R", n_rh)):
+        rows, cols, w = (np.concatenate([p[hemi][i] for p in parts]) for i in range(3))
+        csr = sparse.csr_array((w.astype(dtype), (rows, cols)), shape=(n_perm * n, n))
+        out.append(CornblathMatrix(csr, n_perm))
+    return tuple(out)
 
 
 def apply_cornblath_mat(data_1d, T_lh, T_rh, idc_lh, idc_rh, n_perm=None):
-    """Apply precomputed Cornblath transition matrices to a 1D data array.
+    """Apply Cornblath transition matrices to a 1D data array.
 
-    ``T_lh`` / ``T_rh``: float32 ``(n_perm, n_parc_hemi, n_parc_hemi)`` as returned by
-    :func:`generate_cornblath_mat`; each row must sum to 1 (or 0), else ``ValueError``.
-    If ``n_perm`` is less than ``T_lh.shape[0]``, only the first ``n_perm`` rotations are
-    used.
+    Each null value is the weighted mean of the data rotated onto the parcel. NaN parcels
+    are left out (weights renormalized); parcels that receive no data are NaN.
 
-    Returns ``null_data`` of shape ``(n_perm, n_parcels)``.
+    Parameters
+    ----------
+    data_1d : np.ndarray
+        Data of all parcels, shape ``(n_parcels,)``.
+    T_lh, T_rh : CornblathMatrix or np.ndarray
+        As returned by :func:`generate_cornblath_mat`. Dense ``(n_perm, n, n)`` arrays are
+        converted; their rows must sum to 1 (or 0), else ``ValueError`` (matrices made by
+        NiSpace < 0.1.0 were normalized per source parcel).
+    idc_lh, idc_rh : array-like of int
+        Positions of each hemisphere's parcels in ``data_1d``. Other positions are NaN in
+        the output.
+    n_perm : int, optional
+        Use only the first ``n_perm`` rotations (default: all).
+
+    Returns
+    -------
+    np.ndarray
+        Null maps, shape ``(n_perm, n_parcels)``.
     """
-    if n_perm is None:
-        n_perm = T_lh.shape[0]
-    T_lh = T_lh[:n_perm]
-    T_rh = T_rh[:n_perm]
-    # rows must sum to 1 (or 0: parcel fully covered by medial wall after rotation). Matrices
-    # from NiSpace < 0.1.0 were normalized per source parcel (columns) and gave biased nulls.
+    mats = []
     for T, hemi in ((T_lh, "L"), (T_rh, "R")):
-        rs = np.asarray(T[: min(n_perm, 50)], dtype=np.float32).sum(axis=2)
-        if not np.all((np.abs(rs - 1) < 0.02) | (rs < 1e-6)):
-            lgr.critical_raise(
-                f"Cornblath spin matrix (hemi-{hemi}) has rows that do not sum to 1. It was "
-                "made by NiSpace < 0.1.0, which normalized it per source parcel and gave "
-                "biased null maps. Regenerate it with nulls.generate_cornblath_mat(), or "
-                "update the NiSpace data (the library parcellations' spin matrices were "
-                "regenerated).", ValueError)
+        M = _as_cornblath_matrix(T)
+        if M is None:
+            lgr.critical_raise(f"Cornblath matrix (hemi-{hemi}) must be a CornblathMatrix or a "
+                               f"3-D array; got {type(T).__name__}.", TypeError)
+        mats.append(M)
+    n_avail = min(M.n_perm for M in mats)
+    if n_perm is None:
+        n_perm = n_avail
+    elif n_perm > n_avail:
+        lgr.critical_raise(f"n_perm={n_perm}, but the Cornblath matrices hold {n_avail} "
+                           "rotations.", ValueError)
+    mats = [M.subset(n_perm) if M.n_perm != n_perm else M for M in mats]
     idc_lh = np.asarray(idc_lh, dtype=int)
     idc_rh = np.asarray(idc_rh, dtype=int)
-    data_lh = data_1d[idc_lh].astype(np.float32)
-    data_rh = data_1d[idc_rh].astype(np.float32)
-
-    def _apply_hemi(T, d):
-        """Apply T to d, masking out NaN input parcels by re-normalising each row."""
-        nan_mask = np.isnan(d)
-        if nan_mask.any():
-            T = T.copy()
-            T[:, :, nan_mask] = 0.0          # zero weight for NaN-input parcels
-            d = np.where(nan_mask, 0.0, d)
-            row_sums = T.sum(axis=2, keepdims=True)   # (n_perm, n_parc, 1)
-            np.divide(T, row_sums, out=T, where=row_sums != 0)
-        null = np.einsum("kij,j->ki", T, d)  # (n_perm, n_parc)
-        if nan_mask.any():
-            # parcels whose full weight came from NaN inputs → all-zero row after zero-fill → NaN
-            null[T.sum(axis=2) == 0] = np.nan
-        return T, null
-
-    T_lh, null_lh = _apply_hemi(T_lh, data_lh)
-    T_rh, null_rh = _apply_hemi(T_rh, data_rh)
-
-    # parcels where all source vertices rotated to medial wall → column sum == 0 → NaN
-    null_lh[T_lh.sum(axis=2) == 0] = np.nan
-    null_rh[T_rh.sum(axis=2) == 0] = np.nan
-
     null_data = np.full((n_perm, len(data_1d)), np.nan, dtype=data_1d.dtype)
-    null_data[:, idc_lh] = null_lh
-    null_data[:, idc_rh] = null_rh
+    null_data[:, idc_lh] = mats[0].apply(data_1d[idc_lh])
+    null_data[:, idc_rh] = mats[1].apply(data_1d[idc_rh])
     return null_data
 
 
@@ -1619,8 +1807,9 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
         ``"spin+moran"``) to use a spin test for cortex and a distance-based method for
         subcortex (subcortex cannot itself be spun — ``sc_method`` must not be a spin method).
         There is no implicit default here: this function always requires ``method`` to be
-        given explicitly; the "moran" default seen elsewhere in NiSpace is resolved one level
-        up, in ``Parcellation.get_null_space()`` / ``core.permute._get_null_maps``.
+        given explicitly; the defaults seen elsewhere in NiSpace (``"cornblath"`` with a
+        cortical surface, else ``"moran"``) are resolved one level up, in
+        ``Parcellation.get_null_space()`` / ``core.permute._get_null_maps``.
     data : array-like, pandas Series, or pandas DataFrame
         One or more parcellated maps to generate nulls for, shape ``(n_parcels,)`` or
         ``(n_maps, n_parcels)``. A DataFrame's index (or a Series' name) becomes the label(s)
@@ -1640,8 +1829,10 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
         Precomputed spin/rotation data for a spin-test ``method``. Expected shape depends on
         the method: a ``(spins_lh, spins_rh)`` pair of 2D int arrays (as returned by
         :func:`generate_spins`/``generate_baum_spins``) for ``"alexander_bloch"``/``"baum"``,
-        or a ``(T_lh, T_rh)`` pair of 3D arrays (as returned by ``generate_cornblath_mat``) for
-        ``"cornblath"``/``"spin"``. Regenerated (with a warning) if shape/type don't match; for
+        or a ``(T_lh, T_rh)`` pair of :class:`CornblathMatrix` (as returned by
+        ``generate_cornblath_mat``; dense 3D arrays are converted) for ``"cornblath"``/``"spin"``.
+        Regenerated (with a warning) if shape/type don't match or it holds fewer than
+        ``n_nulls`` rotations; for
         ``"vasa"``/``"hungarian"`` any provided ``spin_mat`` is always discarded and regenerated,
         since these methods can't reuse a precomputed rotation set.
     parc_space : str, optional
@@ -1977,33 +2168,34 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
 
         ## --- Cornblath: fractional transition matrix path ---
         if method == "cornblath":
-            if not isinstance(parcellation, tuple):
-                lgr.critical_raise(
-                    "Null method 'cornblath' requires a bilateral surface parcellation tuple.",
-                    ValueError)
             if spin_mat is not None:
-                if (isinstance(spin_mat, tuple) and len(spin_mat) == 2
-                        and isinstance(spin_mat[0], np.ndarray)
-                        and spin_mat[0].ndim == 3 and spin_mat[0].shape[0] >= n_nulls):
-                    T_lh, T_rh = spin_mat[0], spin_mat[1]
+                T_lh, T_rh = ((_as_cornblath_matrix(spin_mat[0]), _as_cornblath_matrix(spin_mat[1]))
+                              if isinstance(spin_mat, tuple) and len(spin_mat) == 2
+                              else (None, None))
+                if (T_lh is not None and T_rh is not None
+                        and min(T_lh.n_perm, T_rh.n_perm) >= n_nulls):
+                    spin_mat = (T_lh, T_rh)
                     lgr.info("Using provided precomputed Cornblath transition matrix.")
                 else:
-                    lgr.warning("Provided 'spin_mat' is not a valid Cornblath T-matrix "
-                                "(expected 3-D float32 tuple with n_perm >= n_nulls). Regenerating.")
+                    n_have = (f" ({min(T_lh.n_perm, T_rh.n_perm)} rotations)"
+                              if T_lh is not None and T_rh is not None else "")
+                    lgr.warning(f"Provided 'spin_mat' is not a valid Cornblath matrix with at "
+                                f"least n_perm={n_nulls} rotations{n_have}. Regenerating.")
                     spin_mat = None
             if spin_mat is None:
                 lgr.info(f"Generating Cornblath transition matrices (n={n_nulls}).")
                 T_lh, T_rh = generate_cornblath_mat(
                     parc=parcellation, parc_space=parc_space, n_perm=n_nulls, seed=seed,
-                    n_proc=n_proc, verbose=verbose)
+                    n_proc=n_proc, verbose=verbose, parc_hemi=parc_hemi)
                 spin_mat = (T_lh, T_rh)
             _null_list = []
+            T_use = (T_lh.subset(n_nulls) if T_lh.n_perm != n_nulls else T_lh,
+                     T_rh.subset(n_nulls) if T_rh.n_perm != n_nulls else T_rh)
             for i, lab in enumerate(tqdm(data_labs, desc="Cornblath null maps", disable=not verbose)):
                 _null_list.append(apply_cornblath_mat(
                     data_1d=data[i, :].astype(dtype),
-                    T_lh=T_lh, T_rh=T_rh,
+                    T_lh=T_use[0], T_rh=T_use[1],
                     idc_lh=idc_lh, idc_rh=idc_rh,
-                    n_perm=n_nulls,
                 ))
 
         ## --- Baum / Alexander-Bloch / Vasa / Hungarian: parcel-index path ---

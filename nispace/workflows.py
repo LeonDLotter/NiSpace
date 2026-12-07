@@ -1795,7 +1795,7 @@ def nimare_xsea(y,
     something meaningfully permuted map-by-map. So ``nimare_nulls=None`` here does
     **not** fall back to X-permutation the way :func:`nimare_colocalization` does —
     Y is still permuted, just with freshly generated standard spatial nulls
-    (typically Moran) instead of NiMARE coordinate-sampling nulls, which is
+    (the parcellation's default) instead of NiMARE coordinate-sampling nulls, which is
     functionally equivalent to a plain :func:`xsea` call.
     """
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)

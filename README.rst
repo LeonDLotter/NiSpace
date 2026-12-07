@@ -76,7 +76,7 @@ For reproducibility, note the installed version (``nispace.__version__``), or in
 
    pip install git+https://github.com/LeonDLotter/NiSpace.git@{commit_hash}
 
-``NiSpace`` by default generates null maps using the Moran randomization method. Spin-nulls are also natively supported.
+``NiSpace`` by default generates null maps with Cornblath spin tests for cortical surface parcellations and with Moran spectral randomization otherwise (e.g. subcortex).
 However, some functions, including BrainSMASH/variogram null maps need optional dependences.
 Install optional dependencies directly with:
 

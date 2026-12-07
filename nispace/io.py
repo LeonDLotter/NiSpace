@@ -609,17 +609,18 @@ def load_spinmat(spinmat):
 
     Parameters
     ----------
-    spinmat : None, str, os.PathLike, np.ndarray, list, or tuple
+    spinmat : None, str, os.PathLike, np.ndarray, CornblathMatrix, list, or tuple
         A single spin matrix source, or a tuple of up to 2 such elements (e.g.
         left/right hemisphere spins). ``None`` (or a tuple/list of all ``None``) is
-        passed through unchanged. ``.npz`` paths are read via their ``"data"`` key;
-        other array file paths are memory-mapped (``mmap_mode='c'``) rather than
-        fully loaded into memory.
+        passed through unchanged. ``.npz`` paths are read as a sparse Cornblath matrix
+        (:class:`nispace.nulls.CornblathMatrix`) if written by its ``save()``, else via
+        their ``"data"`` key; other array file paths are memory-mapped
+        (``mmap_mode='c'``) rather than fully loaded into memory.
 
     Returns
     -------
-    np.ndarray, tuple, or None
-        A single array if `spinmat` had 1 element; otherwise a 2-tuple of arrays.
+    np.ndarray, CornblathMatrix, tuple, or None
+        A single object if `spinmat` had 1 element; otherwise a 2-tuple.
         `None` is passed through unchanged.
 
     Raises
@@ -630,7 +631,8 @@ def load_spinmat(spinmat):
     """
     if spinmat is None or (isinstance(spinmat, tuple) and all(s is None for s in spinmat)):
         return spinmat
-    if isinstance(spinmat, (str, Path, np.ndarray)):
+    from .nulls import CornblathMatrix
+    if isinstance(spinmat, (str, Path, np.ndarray, CornblathMatrix)):
         spinmat = (spinmat,)
     elif isinstance(spinmat, list):
         spinmat = tuple(spinmat)
@@ -640,13 +642,22 @@ def load_spinmat(spinmat):
         raise ValueError("Input must be path, ndarray, or list/tuple thereof")
     loaded = []
     for s in spinmat:
-        if isinstance(s, np.ndarray):
+        if isinstance(s, (np.ndarray, CornblathMatrix)):
             loaded.append(s)
         elif isinstance(s, (str, Path)):
             p = Path(s)
             if p.suffix == ".npz":
-                f = np.load(p, allow_pickle=False)
-                loaded.append(f["data"])
+                with np.load(p, allow_pickle=False) as f:
+                    keys = set(f.files)
+                    if {"format", "row_nnz"} <= keys:  # CornblathMatrix.save()
+                        sparse_file = True
+                    else:
+                        sparse_file = False
+                        arr = f["data"]
+                if sparse_file:
+                    loaded.append(CornblathMatrix.load(p))
+                else:
+                    loaded.append(arr)
             else:
                 loaded.append(np.load(p, allow_pickle=False, mmap_mode='c'))
         else:

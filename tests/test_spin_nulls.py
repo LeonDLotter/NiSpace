@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 import nispace.nulls as nl
-from nispace.nulls import (apply_cornblath_mat, apply_spins, generate_baum_spins,
+from nispace.nulls import (CornblathMatrix, apply_cornblath_mat, apply_spins, generate_baum_spins,
                            generate_cornblath_mat, generate_null_maps, generate_spins,
                            get_distance_matrix)
 
@@ -66,42 +66,90 @@ def test_cornblath_constant_map_gives_constant_nulls(fake_surface):
     parc, _, _ = fake_surface
     T_lh, T_rh = generate_cornblath_mat(parc, "fsaverage", n_perm=40, seed=1, verbose=False)
     for T in (T_lh, T_rh):
-        rs = T.sum(axis=2)
-        assert np.all(np.isclose(rs, 1, atol=1e-5) | (rs == 0))
+        rs = T.row_sums()
+        assert rs.shape == (40, N)
+        assert np.all(np.isclose(rs, 1, atol=1e-6) | (rs == 0))
     nulls = apply_cornblath_mat(np.full(2 * N, 3.0), T_lh, T_rh, IDC_LH, IDC_RH)
     assert np.allclose(nulls[~np.isnan(nulls)], 3.0)
 
 
-def test_cornblath_memmap_parallel_and_float16_match_serial(fake_surface, monkeypatch, tmp_path):
+def test_cornblath_memmap_parallel_and_dtype_match_serial(fake_surface, monkeypatch, tmp_path):
     parc, atlas, _ = fake_surface
     _inject_vertex_spins(monkeypatch, _vertex_spins(atlas, 12, seed=5))
     serial = generate_cornblath_mat(parc, "fsaverage", n_perm=12, verbose=False)
     par = generate_cornblath_mat(parc, "fsaverage", n_perm=12, n_proc=2, batch_size=5,
                                  memmap_dir=tmp_path, verbose=False)
-    half = generate_cornblath_mat(parc, "fsaverage", n_perm=12, dtype=np.float16,
-                                  verbose=False)
-    for a, b, c in zip(serial, par, half):
-        assert isinstance(b, np.memmap)
-        np.testing.assert_array_equal(a, np.asarray(b))
-        assert c.dtype == np.float16
-        np.testing.assert_allclose(a, c.astype(np.float32), atol=1e-3)
-    # the vertex-spin file is removed, only the two T files stay
-    assert sorted(p.suffix for p in tmp_path.iterdir()) == [".dat", ".dat"]
+    double = generate_cornblath_mat(parc, "fsaverage", n_perm=12, dtype=np.float64,
+                                    verbose=False)
+    for a, b, c in zip(serial, par, double):
+        assert isinstance(b, CornblathMatrix) and a.csr.dtype == np.float32
+        np.testing.assert_array_equal(a.to_dense(), b.to_dense())
+        assert c.csr.dtype == np.float64
+        np.testing.assert_allclose(a.to_dense(), c.to_dense(), atol=1e-7)
+    # the temporary vertex-spin file is removed
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(ValueError, match="float32 or float64"):
+        generate_cornblath_mat(parc, "fsaverage", n_perm=2, dtype=np.float16, verbose=False)
+
+
+def test_cornblath_matrix_dense_equivalence_and_io(fake_surface, tmp_path):
+    from nispace.io import load_spinmat
+    parc, _, _ = fake_surface
+    T, _ = generate_cornblath_mat(parc, "fsaverage", n_perm=6, seed=2, verbose=False)
+    dense = T.to_dense()
+    assert T.shape == dense.shape == (6, N, N) and T.ndim == 3 and len(T) == 6
+    rs = dense.sum(axis=2)
+    assert np.all(np.isclose(rs, 1) | (rs == 0))  # normalized, although counts are stored
+    assert T.csr.data.max() > 1 and np.all(T.csr.data == np.round(T.csr.data))
+    np.testing.assert_array_equal(T[4], dense[4])
+    np.testing.assert_array_equal(T[-1], dense[-1])
+    np.testing.assert_array_equal(T.subset(3).to_dense(), dense[:3])
+    np.testing.assert_allclose(CornblathMatrix.from_dense(dense).to_dense(), dense, rtol=1e-6)
+    with pytest.raises(ValueError, match="only 6 are stored"):
+        T.subset(7)
+    # a hemisphere's nulls = weighted mean of the rotated data, row by row
+    d = np.random.default_rng(1).normal(size=N)
+    np.testing.assert_allclose(T.apply(d), dense @ d / dense.sum(axis=2), rtol=1e-5)
+
+    # file round trip: CornblathMatrix npz -> CornblathMatrix; dense npz ("data") -> array
+    T.save(tmp_path / "lh.spin.npz")
+    with np.load(tmp_path / "lh.spin.npz") as f:  # exact vertex counts, compact integers
+        assert f["data"].dtype == np.uint16 and f["indices"].dtype == np.uint16
+    np.savez_compressed(tmp_path / "dense.npz", data=dense)
+    lh, old = load_spinmat((tmp_path / "lh.spin.npz", tmp_path / "dense.npz"))
+    assert isinstance(lh, CornblathMatrix)
+    np.testing.assert_array_equal(lh.csr.toarray(), T.csr.toarray())
+    np.testing.assert_allclose(lh.to_dense(), dense, rtol=1e-6)
+    assert isinstance(old, np.ndarray) and old.shape == (6, N, N)
+    assert load_spinmat(T) is T
+    # non-integer weights (e.g. converted dense matrices) are saved as float32
+    W = CornblathMatrix.from_dense(dense)
+    W.save(tmp_path / "w.npz")
+    with np.load(tmp_path / "w.npz") as f:
+        assert f["data"].dtype == np.float32
+    np.testing.assert_allclose(CornblathMatrix.load(tmp_path / "w.npz").to_dense(), dense,
+                               rtol=1e-6)
+    with pytest.raises(ValueError, match="not a NiSpace Cornblath matrix"):
+        CornblathMatrix.load(tmp_path / "dense.npz")
 
 
 def test_apply_cornblath_rejects_column_normalized_matrix(fake_surface):
     parc, _, _ = fake_surface
     T_lh, T_rh = generate_cornblath_mat(parc, "fsaverage", n_perm=10, seed=1, verbose=False)
+    T = T_lh.to_dense()
     # pre-0.1.0 format: normalized per source parcel (columns)
-    T_old = T_lh / np.where(T_lh.sum(axis=1, keepdims=True) > 0,
-                            T_lh.sum(axis=1, keepdims=True), 1)
+    T_old = T / np.where(T.sum(axis=1, keepdims=True) > 0, T.sum(axis=1, keepdims=True), 1)
     assert not np.allclose(T_old.sum(axis=2), 1)
     with pytest.raises(ValueError, match="rows that do not sum to 1"):
         apply_cornblath_mat(np.ones(2 * N), T_old, T_rh, IDC_LH, IDC_RH)
+    with pytest.raises(ValueError, match="hold 10 rotations"):
+        apply_cornblath_mat(np.ones(2 * N), T_lh, T_rh, IDC_LH, IDC_RH, n_perm=11)
+    with pytest.raises(TypeError, match="CornblathMatrix or a 3-D array"):
+        apply_cornblath_mat(np.ones(2 * N), T_lh.to_dense()[0], T_rh, IDC_LH, IDC_RH)
 
 
 def test_apply_cornblath_n_perm_subset_and_uncovered_positions():
-    T = np.tile(np.eye(3, dtype=np.float32), (5, 1, 1))
+    T = np.tile(np.eye(3, dtype=np.float32), (5, 1, 1))  # dense input is converted
     data = np.array([1.0, 2.0, 3.0, 9.0, 4.0, 5.0, 6.0])  # position 3: not cortex
     out = apply_cornblath_mat(data, T, T, [0, 1, 2], [4, 5, 6], n_perm=2)
     assert out.shape == (2, 7)
@@ -109,10 +157,55 @@ def test_apply_cornblath_n_perm_subset_and_uncovered_positions():
     np.testing.assert_array_equal(out[:, [0, 1, 2, 4, 5, 6]], np.tile(data[[0, 1, 2, 4, 5, 6]], (2, 1)))
 
 
-def test_generate_cornblath_mat_requires_bilateral(fake_surface):
+def test_generate_cornblath_mat_single_hemisphere_and_labels(fake_surface):
+    """One hemisphere = that hemisphere of the bilateral matrices (same rotations), and the
+    parcels follow label order whatever the label values are."""
+    import nibabel as nib
     parc, _, _ = fake_surface
-    with pytest.raises(ValueError, match="bilateral"):
+    T_lh, T_rh = generate_cornblath_mat(parc, "fsaverage", n_perm=8, seed=3, verbose=False)
+    only_l = generate_cornblath_mat(parc[0], "fsaverage", n_perm=8, seed=3, verbose=False,
+                                    parc_hemi="L")
+    only_r = generate_cornblath_mat(parc[1], "fsaverage", n_perm=8, seed=3, verbose=False,
+                                    parc_hemi=["R"])
+    np.testing.assert_array_equal(only_l[0].to_dense(), T_lh.to_dense())
+    np.testing.assert_array_equal(only_r[1].to_dense(), T_rh.to_dense())
+    assert only_l[1].shape == only_r[0].shape == (8, 0, 0)
+
+    # non-consecutive label values (x10, rh not continuing lh) -> same matrices
+    def relabel(img, f):
+        lab = np.asarray(img.agg_data()).astype(np.int32)
+        return nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(
+            np.where(lab > 0, f(lab), 0).astype(np.int32), intent="NIFTI_INTENT_LABEL",
+            datatype="NIFTI_TYPE_INT32")])
+    odd = (relabel(parc[0], lambda l: l * 10), relabel(parc[1], lambda l: (l - N) * 7))
+    T2 = generate_cornblath_mat(odd, "fsaverage", n_perm=8, seed=3, verbose=False)
+    np.testing.assert_array_equal(T2[0].to_dense(), T_lh.to_dense())
+    np.testing.assert_array_equal(T2[1].to_dense(), T_rh.to_dense())
+
+    with pytest.raises(ValueError, match="parc_hemi='L' or 'R'"):
         generate_cornblath_mat(parc[0], "fsaverage", n_perm=2)
+    with pytest.raises(ValueError, match="requires a surface parcellation"):
+        generate_cornblath_mat((None, None), "fsaverage", n_perm=2)
+
+
+@pytest.mark.parametrize("hemi", ["L", "R"])
+def test_generate_null_maps_cornblath_single_hemisphere(fake_surface, hemi):
+    """Single-hemisphere data: nulls equal the bilateral nulls restricted to that hemisphere,
+    from generated as well as from precomputed (trimmed) matrices."""
+    parc, _, _ = fake_surface
+    data = np.random.default_rng(4).normal(size=(2, 2 * N))
+    both, (T_lh, T_rh) = _gnm("cornblath", data, parc)
+    idc = IDC_LH if hemi == "L" else IDC_RH
+    one_img = parc[0] if hemi == "L" else parc[1]
+    sub = data[:, idc]
+    kw = dict(parc_hemi=[hemi], parc_idc_lh=np.arange(N) if hemi == "L" else [],
+              parc_idc_rh=np.arange(N) if hemi == "R" else [])
+    gen, _ = _gnm("cornblath", sub, one_img, **kw)
+    T_keep = (T_lh, CornblathMatrix.empty(T_lh.n_perm)) if hemi == "L" else \
+        (CornblathMatrix.empty(T_rh.n_perm), T_rh)
+    pre, _ = _gnm("cornblath", sub, one_img, spin_mat=T_keep, **kw)
+    np.testing.assert_allclose(gen.data, both.data[:, :, idc], rtol=1e-6, equal_nan=True)
+    np.testing.assert_allclose(pre.data, both.data[:, :, idc], rtol=1e-6, equal_nan=True)
 
 
 def test_cornblath_verbose_false_prints_nothing(fake_surface, capsys):
@@ -250,9 +343,10 @@ def test_generate_null_maps_spin_errors(fake_surface, fake_parc_data):
         _gnm("alexander_bloch", data, fake_parc_data[0])
     with pytest.raises(ValueError, match="parc_idc_lh"):
         _gnm("alexander_bloch", data, parc, parc_idc_rh=None)
-    for m in ("cornblath", "baum"):
-        with pytest.raises(ValueError, match="bilateral"):
-            _gnm(m, data, parc[0])
+    with pytest.raises(ValueError, match="bilateral"):
+        _gnm("baum", data, parc[0])
+    with pytest.raises(ValueError, match="parc_hemi='L' or 'R'"):
+        _gnm("cornblath", data, parc[0])  # one hemisphere, but parc_hemi=["L", "R"]
     with pytest.raises(TypeError, match="n_components"):
         _gnm("alexander_bloch", data, parc, n_components=5)
 

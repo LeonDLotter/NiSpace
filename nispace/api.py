@@ -3044,7 +3044,10 @@ class NiSpace:
             automatically) or if arrays have fewer than an explicit ``n_perm``.
         maps_method : str, optional
             Null map generation method. Auto-selected from the parcellation when
-            not set (default: ``"moran"`` for all parcellation types). Options:
+            not set: ``"cornblath"`` (spin test) for cortical parcellations with a surface
+            space, ``("cornblath", "moran")`` for cortex + subcortex parcellations with a
+            cortical surface, ``"moran"`` otherwise (volume-only or subcortical parcellations,
+            or no parcellation). ``bench1-1`` shows the false-positive rates. Options:
             ``"moran"`` / ``"msr"``, ``"variomoran"`` / ``"variomsr"``,
             ``"cornblath"`` / ``"spin"`` (surface only), ``"alexander_bloch"``,
             ``"burt2018"``, ``"burt2020"``, ``"random"``. Results are stored per
@@ -3063,7 +3066,14 @@ class NiSpace:
             ``binary_y``); one p-value per Y × X pair. ``n_perm``, ``maps_which``,
             ``pooled_p`` and ``memmap_path`` have no effect; results are stored under
             the requested ``maps_which``. Null-distribution-based corrections
-            (``maxT``, ``minP``, ...) are not available.
+            (``maxT``, ``minP``, ...) are not available. To test the mean
+            colocalization across several Y maps (the counterpart of
+            ``pooled_p="mean"``), test the mean of the z-scored Y maps instead:
+            ``NiSpace(..., standardize="xyz")``, :meth:`transform_y` with
+            ``"mean(y)"``, then ``colocalize("pearson")`` and this method. For Pearson,
+            the mean correlation across Y maps is proportional to the correlation
+            with this mean map, so both test the same null hypothesis; the stored
+            colocalization is the correlation with the mean map.
 
             Hemispheres: an isotropic variogram cannot model the correlation between
             homotopic regions, so a whole-brain test of bilateral data is too liberal.
@@ -4596,8 +4606,16 @@ class NiSpace:
         ) if given]
         if ignored:
             lgr.info(f"PaSTA uses no permutations; ignoring {', '.join(ignored)}.")
+        _pool_hint = ("To test the mean colocalization across Y maps, test the mean Y map "
+                      "instead: NiSpace(..., standardize='xyz') (Y z-scored per map), then "
+                      "transform_y('mean(y)'), colocalize('pearson') and permute('maps', "
+                      "maps_method='pasta'). The stored colocalization is then the "
+                      "correlation with the mean map.")
         if pooled_p not in ("auto", None, False):
-            lgr.warning("PaSTA gives one p-value per Y × X pair; pooled_p is not applied.")
+            lgr.warning(f"PaSTA gives one p-value per Y × X pair; pooled_p is not applied. "
+                        f"{_pool_hint}")
+        elif len(Y_obs) > 1:
+            lgr.info(f"PaSTA: one p-value per Y × X pair. {_pool_hint}")
 
         pasta_kwargs = dict(pasta_kwargs)
         k = pasta_kwargs.pop("k", 1.0)

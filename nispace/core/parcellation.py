@@ -13,7 +13,7 @@ from ..nulls import (
 )
 from ..io import load_distmat, load_spinmat, load_img, load_labels
 from ..utils.utils import set_log, relabel_nifti_parc, relabel_gifti_parc, hemi_from_labels
-from .constants import (_NULL_DEFAULT_COMBINED, _NULL_DEFAULT_CX_SURF, _NULL_DEFAULT_CX_VOL,
+from .constants import (_NULL_DEFAULT_COMBINED, _NULL_DEFAULT_COMBINED_VOL, _NULL_DEFAULT_CX_SURF, _NULL_DEFAULT_CX_VOL,
                         _SPACE_DEFAULT_VOL)
 
 
@@ -1220,7 +1220,9 @@ class Parcellation:
             if is_t_mat:
                 # Cornblath T-matrix: shape (n_perm, n_hemi, n_hemi)
                 n_perm = spins_lh.shape[0]
-                empty = np.zeros((n_perm, 0, 0), dtype=np.float32)
+                from ..nulls import CornblathMatrix
+                empty = (CornblathMatrix.empty(n_perm) if isinstance(spins_lh, CornblathMatrix)
+                         else np.zeros((n_perm, 0, 0), dtype=np.float32))
                 if keep_hemi == "L":
                     self._spin_mats[space] = (spins_lh, empty)
                 else:
@@ -1792,15 +1794,18 @@ class Parcellation:
 
         Priority
         --------
-        Combined (cx+sc): if ``_NULL_DEFAULT_COMBINED`` is a tuple ``(cx_method, sc_method)``,
-            returns ``((mni_space, cx_method), (mni_space, sc_method))`` — a split strategy.
-            If it is a plain string, returns ``(mni_space, method)`` — unified strategy.
-        Cortex-only with surface space: ``_NULL_DEFAULT_CX_SURF``
+        Combined (cx+sc): ``_NULL_DEFAULT_COMBINED`` (``("cornblath", "moran")``) if a
+            cortical surface is available, else ``_NULL_DEFAULT_COMBINED_VOL``
+            (``("moran", "moran")``). A tuple ``(cx_method, sc_method)`` returns
+            ``((mni_space, cx_method), (mni_space, sc_method))`` — a split strategy; a plain
+            string returns ``(mni_space, method)`` — unified strategy.
+        Cortex-only with surface space: ``_NULL_DEFAULT_CX_SURF`` (``"cornblath"``)
             fsLR  >  fsaverage  >  any surface space name
-        Cortex-only or bilateral, MNI-only: ``_NULL_DEFAULT_CX_VOL``
+        No surface space (volume-only, subcortex-only, or bilateral relabeling, which spins
+            cannot use): ``_NULL_DEFAULT_CX_VOL`` (``"moran"``)
             MNI152NLin6Asym  >  MNI152NLin2009cAsym  >  any MNI  >  first available
 
-        Defaults are set in ``core/constants.py`` and apply to all three cases.
+        Defaults are set in ``core/constants.py``.
         """
         def _is_surf(s):
             return any(k in s.lower() for k in ("fsa", "fsaverage", "fslr", "fs_lr"))
@@ -1817,10 +1822,12 @@ class Parcellation:
         # combined (cx+sc) — split strategy when _NULL_DEFAULT_COMBINED is a tuple
         if self._is_combined:
             mni = _best_mni()
-            if isinstance(_NULL_DEFAULT_COMBINED, tuple):
-                cx_method, sc_method = _NULL_DEFAULT_COMBINED
+            default = (_NULL_DEFAULT_COMBINED if self._cx_surface and not self._bilateral
+                       else _NULL_DEFAULT_COMBINED_VOL)
+            if isinstance(default, tuple):
+                cx_method, sc_method = default
                 return (mni, cx_method), (mni, sc_method)
-            return mni, _NULL_DEFAULT_COMBINED
+            return mni, default
 
         # cortex-only with a surface space
         if not self._bilateral:
