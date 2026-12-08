@@ -40,6 +40,34 @@ _NULL_GEN_DEFAULTS = {"centroids": False, "parc_resample": 2, "lr_mirror_dist_ma
                       "split_hemi": None}
 
 
+def _flat_maps_options(maps_options, kwargs):
+    """permute()'s ``maps_options`` as a new dict, plus the deprecated flat ``maps_*`` and
+    ``distmat_*`` keys popped from `kwargs` (NiSpace 0.1.0b3 and earlier; removed in 0.2.0)."""
+    if maps_options is None:
+        opts = {}
+    elif isinstance(maps_options, dict):
+        opts = dict(maps_options)
+    else:
+        lgr.critical_raise(f"maps_options must be a dict, not {type(maps_options).__name__}.",
+                           TypeError)
+    source = {k: "maps_options" for k in opts}
+    for k in [k for k in kwargs if k.startswith(("maps_", "distmat_"))]:
+        if k == "distmat_force_generate":
+            lgr.critical_raise(
+                "permute(distmat_force_generate=...) was removed in NiSpace 0.1.0: the distance "
+                "matrix is recomputed when maps_options 'centroids' or 'parc_resample' differ "
+                "from those it was computed with.", TypeError)
+        key = k.split("_", 1)[1]
+        if key in opts:
+            lgr.critical_raise(f"permute() got the null-map option '{key}' twice ({source[key]} "
+                               f"and '{k}'); pass it once, in maps_options.", TypeError)
+        lgr.warning(f"permute({k}=...) is deprecated since NiSpace 0.1.0 and will be removed in "
+                    f"NiSpace 0.2.0; use maps_options={{'{key}': ...}}.")
+        opts[key] = kwargs.pop(k)
+        source[key] = f"'{k}'"
+    return opts
+
+
 def _null_options(maps_kwargs):
     """The options that shape generated null maps (stored on NullMaps.null_options)."""
     return _NULL_GEN_DEFAULTS | {k: v for k, v in maps_kwargs.items()

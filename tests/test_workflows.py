@@ -533,7 +533,6 @@ def test_xsea_default_none_autoselects_weightedmean(prefit_nispace_xsea_weighted
         out = xsea(
             y=None, x=None, nispace_object=prefit_nispace_xsea_weighted,
             colocalization_method="pearson",
-            colocalize_kwargs={"verbose": True},
             permute_kwargs={"maps_method": "random"},
             n_perm=50, seed=1, plot=False, verbose=True,
         )

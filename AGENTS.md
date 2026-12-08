@@ -424,10 +424,12 @@ PolyForm Noncommercial License 1.0.0.
 - Every behaviour change needs a test; numerical methods are tested against established
   packages (scipy, statsmodels, etc.) where possible.
 - Never let an option be silently ignored. Unknown or inapplicable keyword arguments
-  (`**kwargs`, `*_kwargs` dicts, prefixed keys such as `maps_*`, option dicts merged over
-  defaults) must raise `TypeError`, via `nispace.utils.utils._check_kwargs` or by forwarding to
-  a function with an explicit signature. Check this in every function you add or touch, and
-  add a test. `tests/test_kwargs_validation.py` lists the audited public functions.
+  (`**kwargs`, `*_kwargs` and `*_options` dicts such as `maps_options`, option dicts merged
+  over defaults) must raise `TypeError`, via `nispace.utils.utils._check_kwargs` or by
+  forwarding to a function with an explicit signature. One place per option: in workflows, a
+  step dict key that duplicates a workflow parameter raises. Check this in every function you
+  add or touch, and add a test. `tests/test_kwargs_validation.py` lists the audited public
+  functions.
 - Docstrings follow numpydoc and are the user documentation; update them with the code.
 - `nispace/datalib/*.json` is generated from the data repository; do not edit by hand.
 - This file is checked by `tests/test_agents_md.py`: every function name and path it mentions

@@ -32,7 +32,8 @@ from .core.permute import (_get_null_maps, _get_exact_p_values, _get_correct_mc_
                                _resolve_permute_mode_settings, _null_maps_cache_hit,
                                _null_maps_n_perm,
                                _resolve_maps_batch_size, _iter_null_map_batches,
-                               _report_p_floor, _null_options, _PERMUTE_MAPS_OPTIONS)
+                               _report_p_floor, _null_options, _PERMUTE_MAPS_OPTIONS,
+                               _flat_maps_options)
 from .core.nullmaps import NullMaps, _NULLMAPS_WARN_BYTES
 from .core.group_nulls import (_hash_arrays, _between_steps_hash, _FreedmanLane,
                                generate_group_nulls)
@@ -563,6 +564,8 @@ class NiSpace:
         }
         if not isinstance(parcellation_dist_mat, tuple):
             self._parc_dist_mat["cv"] = parcellation_dist_mat
+        # options of the distance matrices computed by _get_dist_mat (absent: precomputed)
+        self._parc_dist_mat_options = {}
         self._parc_spin_mat = parcellation_spin_mat
         self._load_dist_mat = load_dist_mat
         self._load_spin_mat = load_spin_mat
@@ -2697,7 +2700,9 @@ class NiSpace:
     # ----------------------------------------------------------------------------------------------
 
     def compare_within_region(self, Y_transform=None, n_perm=None, p_tails="two", n_proc=None,
-                              seed=None, memmap_path=None, store=True, verbose=None, **kwargs):
+                              seed=None, memmap_path=None, groups_strategy=None,
+                              groups_dependent=None, store=True, verbose=None,
+                              groups_paired=None):
         """
         Per-parcel group comparison: does each parcel differ between two groups or two
         sessions? A mass-univariate permutation test -- the equivalent of a t-test, or with
@@ -2763,13 +2768,19 @@ class NiSpace:
             any seed unless one is given here.
         memmap_path : str, Path, or True, optional
             Keep newly generated null maps on disk (see :meth:`permute`).
+        groups_strategy : str, optional
+            Permutation strategy, as in :meth:`permute`: ``"shuffle"`` (default),
+            ``"proportional"``, or ``"draw"``. With covariates, only ``"shuffle"`` is
+            supported.
+        groups_dependent : bool or "auto", optional
+            Dependent groups (sessions of the same subjects), as in :meth:`permute`.
+            Default ``"auto"``.
         store : bool, default True
             Store the results (see :meth:`get_within_region_comparisons`).
         verbose : bool, optional
             Print progress messages. Defaults to the value set at init.
-        **kwargs
-            ``groups_dependent`` and ``groups_strategy``, as in :meth:`permute`. With
-            covariates, only ``groups_strategy="shuffle"`` is supported.
+        groups_paired : bool, optional
+            Deprecated alias of ``groups_dependent``, removed in NiSpace 0.2.0.
 
         Returns
         -------
@@ -2796,11 +2807,11 @@ class NiSpace:
             if p_tails not in ("two", "upper", "lower"):
                 lgr.critical_raise(f"'p_tails' must be 'two', 'upper' or 'lower', not "
                                    f"'{p_tails}'.", ValueError)
-            groups_kwargs = {k.removeprefix("groups_"): kwargs.pop(k)
-                             for k in [k for k in kwargs if k.startswith("groups_")]}
-            _check_kwargs(lgr, kwargs, set(), "compare_within_region()",
-                          signature=_signature_names(NiSpace.compare_within_region),
-                          hint="Group-permutation options take the prefix 'groups_'.")
+            groups_dependent = _resolve_renamed(
+                lgr, "groups_paired", groups_paired, "groups_dependent", groups_dependent,
+                removed_in="0.2.0")  # deprecated alias (#89)
+            groups_kwargs = {k: v for k, v in (("strategy", groups_strategy),
+                                               ("dependent", groups_dependent)) if v is not None}
 
             Y_transform = self._get_last(Y_transform=Y_transform)
             if not Y_transform:
@@ -2988,9 +2999,11 @@ class NiSpace:
 
     def permute(self, what, method=None, X_reduction=None, Y_transform=None, xsea=None,
                 n_perm=None,
-                maps_which="X", maps_nulls=None, maps_method=None, maps_batch_size=None,
+                maps_which="X", maps_nulls=None, maps_method=None, maps_options=None,
+                maps_batch_size=None,
                 memmap_path=None,
                 dist_mat=None,
+                groups_strategy=None, groups_dependent=None,
                 sets_X_background=None,
                 p_tails=None, pooled_p="auto",
                 n_proc=None, seed=None, store=True, verbose=None, force_dict=False,
@@ -3082,13 +3095,13 @@ class NiSpace:
             :meth:`~nispace.core.parcellation.Parcellation.get_parcel_hemi`: the
             ``hemi-L``/``hemi-R`` label prefixes, else the side of the parcellation image
             that holds most of a parcel; without a parcellation from the label prefixes;
-            or ``maps_hemi``), PaSTA therefore runs within each hemisphere and
+            or ``maps_options["hemi"]``), PaSTA therefore runs within each hemisphere and
             the two Fisher-z correlations are combined, weighted by N_eff - 3, assuming
-            correlation ``maps_k`` between the hemispheres' test statistics. The
-            default ``maps_k=1`` is valid for any dependence between the hemispheres
+            correlation ``maps_options["k"]`` between the hemispheres' test statistics. The
+            default ``k=1`` is valid for any dependence between the hemispheres
             and conservative when maps are only partly symmetric (the test then has
             about the effective sample size of one hemisphere). Parcels set to None in
-            ``maps_hemi`` (or, without a parcellation, labels without a prefix) are left
+            ``hemi`` (or, without a parcellation, labels without a prefix) are left
             out of the test. Data from one hemisphere are tested in one run. For ``"spearman"``, maps are ranked
             within each hemisphere.
 
@@ -3102,6 +3115,41 @@ class NiSpace:
             positives (in simulations about 0.10-0.13 at alpha = 0.05), since cortex and
             subcortex share one variogram; check results with a cortex-only
             parcellation.
+        maps_options : dict, optional
+            Options of the null-map method in ``maps_method``, e.g.
+            ``maps_options={"n_components": 30, "procedure": "all"}``. An option that the
+            method in use does not take raises ``TypeError``; with a cortex/subcortex pair
+            (e.g. ``("cornblath", "moran")``), each option goes to the method that takes it.
+            Changed options regenerate cached null maps. Options of all methods:
+
+            - ``use_existing`` (bool, default True): reuse null maps cached by an earlier
+              call when data, method and options match.
+            - ``spin_mat``: pre-computed spin matrix (spin methods).
+            - ``centroids`` (bool, default False), ``parc_resample`` (int, mm, default 2),
+              ``lr_mirror_dist_mat`` (bool, default False): how the distance matrix is
+              computed from the parcellation, if it has to be computed.
+            - ``split_hemi`` (bool or None): generate null maps separately per hemisphere.
+
+            Method-specific options: ``"moran"``/``"variomoran"``: ``n_components``,
+            ``procedure`` (``"singleton"`` or ``"all"``), ``joint``, ``spectrum``, ``tol``,
+            ``fit_variogram``, ``variogram_*``; ``"burt2018"``/``"burt2020"``: the
+            brainsmash options; spin methods and ``"random"``: none. Details:
+            :func:`~nispace.nulls.generate_null_maps`.
+
+            ``maps_method="pasta"``: ``k`` (float in [0, 1], default 1: assumed
+            correlation between the two hemispheres' test statistics, see above);
+            ``hemi`` (``"L"``/``"R"``/None per parcel as array-like or Series matched to
+            the parcel labels, or ``"L"``/``"R"`` for single-hemisphere data; None
+            excludes a parcel; default: the parcellation's assignment, else the label
+            prefixes); ``coords`` (array of shape (n_parcels, 3); default: the
+            parcellation's centroids, required without a parcellation);
+            ``use_dist_mat`` (bool, default False: use the parcellation's distance
+            matrix, or ``dist_mat``, instead of Euclidean distances between centroids);
+            further ``pasta.pasta`` options (e.g. ``qd``, ``nugget``, ``max_nfev``).
+
+            Replaces the ``maps_*`` and ``distmat_*`` keyword arguments of NiSpace
+            0.1.0b3 and earlier (e.g. ``maps_n_components=30``); these still work, with a
+            warning, until NiSpace 0.2.0.
         maps_batch_size : int, False, or None, optional
             Bounds peak memory for large ``maps_which`` sides (e.g. a
             full-transcriptome X with thousands of gene rows) by generating and
@@ -3133,6 +3181,15 @@ class NiSpace:
         dist_mat : array-like of shape (n_parcels, n_parcels), optional
             Pre-computed geodesic distance matrix. Generated from the
             parcellation if not provided (and required by the null method).
+        groups_strategy : str, optional
+            ``what="groups"`` only: ``"shuffle"`` (default), ``"proportional"``, or
+            ``"draw"``.
+        groups_dependent : bool or "auto", optional
+            ``what="groups"`` only: dependent groups (e.g. sessions of the same subjects):
+            labels are swapped within subjects (requires the ``subjects`` passed to
+            :meth:`transform_y`). ``"auto"`` (default) infers it from the Y transform (e.g.
+            ``pairedcohen``, ``elemdiff``). Renamed from ``groups_paired`` in 0.1.0 (the
+            old name still works, with a warning, until 0.2.0).
         sets_X_background : array-like of shape (n_maps, n_parcels), optional
             Background X map pool for set permutation. If not provided, the
             unique observed X maps are used as the background. Random sets are
@@ -3179,62 +3236,12 @@ class NiSpace:
             Print progress messages. Defaults to the value set at init.
         force_dict : bool, optional
             Always return a dict even when the result has a single statistic.
-
-        Other Parameters
-        ----------------
-        maps_centroids : bool
-            ``maps_*`` kwargs → null map generation (:func:`generate_null_maps`).
-            Use parcel centroids for geodesic distance matrix. Default False.
-        maps_parc_resample : int
-            Voxel size (mm) to resample parcellation before distance-matrix
-            computation. Default 2.
-        maps_lr_mirror_dist_mat : bool
-            Mirror left-hemisphere distance matrix to the right. Default False.
-        maps_split_hemi : bool or None
-            Generate null maps separately per hemisphere. Default None.
-        maps_procedure : str
-            Moran randomisation procedure: ``"singleton"`` (default) or ``"all"``.
-        maps_joint : bool
-            Moran joint randomisation. Default True.
-            Further null-method options: see :func:`~nispace.nulls.generate_null_maps`. A
-            ``maps_*`` option that the null method in use does not take raises
-            ``TypeError``; changed options regenerate cached null maps.
-        maps_k : float
-            ``maps_method="pasta"`` only: assumed correlation between the two
-            hemispheres' test statistics, in [0, 1]. Default 1 (conservative).
-        maps_hemi : array-like, pandas.Series, or str
-            ``maps_method="pasta"`` only: ``"L"``/``"R"``/None per parcel (a Series is
-            matched to the parcel labels), or ``"L"``/``"R"`` for single-hemisphere data.
-            None excludes a parcel (e.g. a midline structure) from the test. Default: the
-            parcellation's assignment (``get_parcel_hemi()``), or without a parcellation
-            the label prefixes.
-        maps_coords : array-like of shape (n_parcels, 3)
-            ``maps_method="pasta"`` only: parcel coordinates. Default: the
-            parcellation's centroids (required without a parcellation).
-        maps_use_dist_mat : bool
-            ``maps_method="pasta"`` only: use the parcellation's distance matrix (or
-            ``dist_mat``) instead of Euclidean distances between centroids. Default
-            False. Other ``maps_*`` kwargs (e.g. ``maps_qd``, ``maps_nugget``,
-            ``maps_max_nfev``) go to ``pasta.pasta``.
-        distmat_centroids : bool
-            ``distmat_*`` kwargs → distance-matrix generation (``_get_dist_mat``).
-            Use centroids for CV distance matrix. Default False.
-        distmat_parc_resample : int
-            Resampling voxel size for CV distance matrix. Default 2.
-        groups_dependent : bool or "auto"
-            ``groups_*`` kwargs → group-label permutation (:func:`permute_groups`).
-            Dependent groups (e.g. sessions of the same subjects): labels are swapped
-            within subjects (requires the ``subjects`` passed to :meth:`transform_y`).
-            ``"auto"`` infers it from the Y transform (e.g. ``pairedcohen``, ``elemdiff``).
-            Default ``"auto"``. Renamed from ``groups_paired`` in 0.1.0 (the old name
-            still works, with a warning, until 0.2.0).
-        groups_strategy : str
-            Permutation strategy: ``"shuffle"`` (default), ``"proportional"``, or ``"draw"``.
-            Remaining kwargs (no prefix) are colocalization options, used only if
-            :meth:`colocalize` has not been run for ``method`` yet (it is then run with them);
-            otherwise they must match the stored ones. Unknown keys raise ``TypeError``,
-            as do ``maps_*``/``distmat_*`` or ``groups_*`` options when ``what`` does not
-            include ``"maps"`` or ``"groups"``.
+        **kwargs
+            Deprecated, removed in NiSpace 0.2.0: ``maps_*``/``distmat_*`` options (use
+            ``maps_options``) and colocalization options (run :meth:`colocalize` with
+            them first). Colocalization options are only used if :meth:`colocalize` has
+            not been run for ``method`` yet; otherwise they must match the stored ones.
+            Unknown keys raise ``TypeError``.
 
         Returns
         -------
@@ -3251,6 +3258,13 @@ class NiSpace:
 
         ## check if fit was run
         self._check_fit()
+
+        ## options: maps_options dict; deprecated flat maps_*/distmat_* keys (until 0.2.0)
+        maps_options = _flat_maps_options(maps_options, kwargs)
+        if "groups_paired" in kwargs:  # deprecated alias (#89)
+            groups_dependent = _resolve_renamed(
+                lgr, "groups_paired", kwargs.pop("groups_paired"), "groups_dependent",
+                groups_dependent, removed_in="0.2.0")
 
         ## check for allowed permutation combinations
         # check what variable (validated first: the "maps" membership check right
@@ -3368,24 +3382,16 @@ class NiSpace:
                 lgr.critical_raise(
                     "maps_method='pasta' does not use null maps; do not pass maps_nulls.",
                     ValueError)
-            # maps_* kwargs belong to PaSTA (k, hemi, coords, use_dist_mat, brain-pasta options)
-            pasta_kwargs = {k.removeprefix("maps_"): kwargs.pop(k)
-                            for k in [k for k in kwargs if k.startswith("maps_")]}
+            # maps_options belong to PaSTA (k, hemi, coords, use_dist_mat, brain-pasta options)
+            pasta_kwargs = dict(maps_options)
             _check_kwargs(lgr, pasta_kwargs, {"k", "hemi", "coords", "use_dist_mat"} | _pasta_options(),
-                          "permute(maps_method='pasta')", prefix="maps_")
+                          "permute(maps_method='pasta', maps_options=...)")
 
-        # specific settings via kwargs
-        # distance matrix generation 
-        dist_mat_kwargs = {
-            "dist_mat_type": "null_maps", 
-            "centroids": False,
-            "parc_resample": 2
-        } 
-        _distmat_user = {k.removeprefix("distmat_"): kwargs.pop(k)
-                         for k in [k for k in kwargs.keys() if k.startswith("distmat_")]}
-        _check_kwargs(lgr, _distmat_user, {"centroids", "parc_resample", "force_generate"},
-                      "permute()", prefix="distmat_")
-        dist_mat_kwargs |= _distmat_user
+        # distance matrix generation (centroids/parc_resample only when given: the stored or
+        # parcellation's distance matrix is used unless they ask for a different one)
+        dist_mat_kwargs = {"dist_mat_type": "null_maps"} | {
+            k: maps_options[k] for k in ("centroids", "parc_resample")
+            if k in maps_options and not _is_pasta}
         # null maps generation
         maps_kwargs = {
             "nispace_nulls": self._nulls,
@@ -3397,14 +3403,21 @@ class NiSpace:
             "parc_resample": 2,
             "parc_name": self._parc._name if self._parc else None,
         }
-        _maps_user = {k.removeprefix("maps_"): kwargs.pop(k)
-                      for k in [k for k in kwargs.keys() if k.startswith("maps_")]}
+        _maps_user = {} if _is_pasta else dict(maps_options)
         maps_kwargs |= _maps_user
-        if "maps" not in what and (_maps_user or _distmat_user):
+        if _maps_user and maps_nulls is not None:
             lgr.critical_raise(
-                f"permute(what={what}) does not use spatial null maps; the options "
-                f"{sorted(['maps_' + k for k in _maps_user] + ['distmat_' + k for k in _distmat_user])} "
-                "only apply when what includes 'maps'.", TypeError)
+                f"maps_options {sorted(_maps_user)} would have no effect: maps_nulls are "
+                "given, so no null maps are generated.", TypeError)
+        _dm_options = sorted(k for k in ("centroids", "parc_resample") if k in _maps_user)
+        if _dm_options and dist_mat is not None:
+            lgr.critical_raise(
+                f"maps_options {_dm_options} would have no effect: they choose how the "
+                "distance matrix is computed, and dist_mat is given.", TypeError)
+        if "maps" not in what and maps_options:
+            lgr.critical_raise(
+                f"permute(what={what}) does not use spatial null maps; maps_options "
+                f"{sorted(maps_options)} only apply when what includes 'maps'.", TypeError)
         # resolve null_method and null_space from parcellation -- only for map nulls; for
         # groups/sets/pairs this would log a misleading default and load/fit the null space
         if "maps" in what and not _is_pasta:
@@ -3449,21 +3462,28 @@ class NiSpace:
             _check_kwargs(lgr, _maps_user,
                           _PERMUTE_MAPS_OPTIONS | _null_method_options(_cx_m)
                           | (_null_method_options(_sc_m) if _sc_m else set()),
-                          f"permute(maps_method={maps_kwargs['null_method']!r})", prefix="maps_")
-        # groups permutation
-        groups_kwargs = {}  # defaults and validation: _get_group_nulls()
-        for k in [k for k in kwargs.keys() if k.startswith("groups_")]:
-            groups_kwargs[k.removeprefix("groups_")] = kwargs.pop(k)
+                          f"permute(maps_method={maps_kwargs['null_method']!r}, maps_options=...)",
+                          signature={"maps_which", "maps_nulls", "maps_method",
+                                     "maps_batch_size", "memmap_path", "dist_mat"})
+        # groups permutation (defaults and validation: _get_group_nulls())
+        groups_kwargs = {k: v for k, v in (("strategy", groups_strategy),
+                                           ("dependent", groups_dependent)) if v is not None}
         if groups_kwargs and "groups" not in what:
             lgr.critical_raise(
-                f"permute(what={what}) does not permute group labels; the options "
+                f"permute(what={what}) does not permute group labels; "
                 f"{sorted('groups_' + k for k in groups_kwargs)} only apply when what "
                 "includes 'groups'.", TypeError)
-        # remaining keys are colocalization options (see colocalize()); check them now,
-        # before any null maps are generated
-        _check_coloc_kwargs(method, kwargs, where="permute")
+        # remaining keys are colocalization options (see colocalize(); deprecated here); check
+        # them now, before any null maps are generated
+        _check_kwargs(lgr, kwargs, _coloc_options(method), f"permute(method='{method}')",
+                      signature=_signature_names(NiSpace.permute))
+        _coloc_given = sorted(kwargs) + (["rank"] if _rank_kwarg is not None else [])
+        if _coloc_given:
+            lgr.warning(f"Colocalization options in permute() ({', '.join(_coloc_given)}) are "
+                        "deprecated since NiSpace 0.1.0 and will be removed in NiSpace 0.2.0: "
+                        "pass them to colocalize() and run it before permute().")
         # memmap: map nulls get _X/_Y per side below; group nulls next to map nulls get _groups
-        maps_kwargs.setdefault("memmap_path", memmap_path)
+        maps_kwargs["memmap_path"] = memmap_path
         groups_memmap_path = memmap_path
         if "maps" in what and memmap_path is not None and memmap_path is not True:
             groups_memmap_path = Path(memmap_path).with_name(
@@ -3852,6 +3872,13 @@ class NiSpace:
                     or (_cx_m_check in _DISTMAT_FREE_METHODS
                         and _sc_m_check in _DISTMAT_FREE_METHODS | {None})
                 )
+                if _dm_options and _skip_distmat:
+                    lgr.critical_raise(
+                        f"maps_options {_dm_options} would have no effect: null method "
+                        f"{maps_kwargs['null_method']!r} uses no distance matrix computed here "
+                        "(spin or random nulls, or precomputed cortex/subcortex distance "
+                        "matrices of the parcellation). To use a different one, compute it with "
+                        "nispace.nulls.get_distance_matrix() and pass it as dist_mat.", TypeError)
                 if maps_kwargs["null_maps"] is None and dist_mat is None and not _skip_distmat:
                     dist_mat = self._get_dist_mat(**dist_mat_kwargs)
 
@@ -4585,7 +4612,9 @@ class NiSpace:
                 return p_data, _colocs_null
             else:
                 k = list(p_data.keys())[0]
-                return p_data[k], _colocs_null[k]
+                # null colocalizations: one {stat: array} per permutation
+                return p_data[k], ([c[k] for c in _colocs_null] if isinstance(_colocs_null, list)
+                                   else _colocs_null[k])
 
     def _permute_pasta(self, method, X_reduction, Y_transform, rank, zy_matched, regress_z,
                        X_obs, Y_obs, maps_which, pasta_kwargs, dist_mat, dist_mat_kwargs, p_tails,
@@ -4623,9 +4652,9 @@ class NiSpace:
         try:
             k = float(k)
         except (TypeError, ValueError):
-            lgr.critical_raise(f"maps_k must be a number in [0, 1], got {k!r}.", ValueError)
+            lgr.critical_raise(f"maps_options['k'] must be a number in [0, 1], got {k!r}.", ValueError)
         if not 0 <= k <= 1:
-            lgr.critical_raise(f"maps_k must be in [0, 1], got {k}.", ValueError)
+            lgr.critical_raise(f"maps_options['k'] must be in [0, 1], got {k}.", ValueError)
         hemi = pasta_kwargs.pop("hemi", None)
         coords = pasta_kwargs.pop("coords", None)
         use_dist_mat = pasta_kwargs.pop("use_dist_mat", False)
@@ -4636,7 +4665,7 @@ class NiSpace:
             if self._parc is None:
                 lgr.critical_raise(
                     "maps_method='pasta' needs parcel coordinates: provide a parcellation "
-                    "(NiSpace(parcellation=...)) or maps_coords=<array (n_parcels, 3)>.",
+                    "(NiSpace(parcellation=...)) or maps_options={'coords': <array (n_parcels, 3)>}.",
                     ValueError)
             coords = self._parc.get_centroids()
         coords = np.asarray(coords, dtype=float)
@@ -4658,7 +4687,7 @@ class NiSpace:
                 if all(h is None for h in hemi):
                     lgr.critical_raise(
                         "maps_method='pasta': cannot tell the hemispheres from the parcel labels "
-                        "(no 'hemi-L'/'hemi-R' prefixes) without a parcellation. Pass maps_hemi: "
+                        "(no 'hemi-L'/'hemi-R' prefixes) without a parcellation. Pass maps_options={'hemi': ...}: "
                         "an array with 'L', 'R' or None per parcel, or 'L'/'R' if all data are "
                         "from one hemisphere.", ValueError)
         elif isinstance(hemi, pd.Series):
@@ -4666,7 +4695,7 @@ class NiSpace:
         try:
             hemi = None if hemi is None else _parse_pasta_hemi(hemi, len(labels))
         except ValueError as e:
-            lgr.critical_raise(f"maps_hemi: {e}", ValueError)
+            lgr.critical_raise(f"maps_options['hemi']: {e}", ValueError)
         if hemi is not None:
             n_l, n_r = int((hemi == "L").sum()), int((hemi == "R").sum())
             n_none = len(hemi) - n_l - n_r
@@ -7382,10 +7411,6 @@ class NiSpace:
         n_proc = self._n_proc if n_proc is None else n_proc
         verbose = self._verbose if verbose is None else verbose
         groups_kwargs = dict(groups_kwargs or {})
-        if "paired" in groups_kwargs:  # deprecated alias (#89)
-            groups_kwargs["dependent"] = _resolve_renamed(
-                lgr, "groups_paired", groups_kwargs.pop("paired"),
-                "groups_dependent", groups_kwargs.get("dependent"), removed_in="0.2.0")
         _check_kwargs(lgr, groups_kwargs, {"dependent", "strategy"}, "Group permutation",
                       prefix="groups_")
         groups_kwargs = {"dependent": "auto", "strategy": "shuffle"} | groups_kwargs
@@ -7728,28 +7753,46 @@ class NiSpace:
         
     # ----------------------------------------------------------------------------------------------
         
-    def _get_dist_mat(self, dist_mat_type, centroids=False, parc_resample=2,
+    def _get_dist_mat(self, dist_mat_type, centroids=None, parc_resample=None,
                       n_proc=None, store=True, verbose=None, force_generate=False):
+        """Distance matrix for null maps or CV. `centroids`/`parc_resample` (None = default
+        False/2) choose how it is computed; a stored matrix is reused if it was computed with
+        the same options. A precomputed matrix (from the parcellation or the user) is used as
+        is, so asking for options then raises TypeError instead of silently ignoring them."""
         with _verbose_scope(self._verbose if verbose is None else verbose) as verbose:
 
-            if self._parc is None:
+            if dist_mat_type not in ["cv", "null_maps"]:
+                lgr.critical_raise(f"dist_mat_type = '{dist_mat_type}' not defined",
+                                   ValueError)
+            requested = {k: v for k, v in (("centroids", centroids),
+                                           ("parc_resample", parc_resample)) if v is not None}
+            options = {"centroids": False, "parc_resample": 2} | requested
+
+            dist_mat = self._parc_dist_mat.get(dist_mat_type)
+            stored_options_all = self.__dict__.setdefault("_parc_dist_mat_options", {})
+            generate_dist_mat = True
+            if not force_generate and dist_mat is not None:
+                stored_options = stored_options_all.get(dist_mat_type)
+                if stored_options is None:  # precomputed
+                    if requested:
+                        lgr.critical_raise(
+                            f"{sorted(requested)} would have no effect: the distance matrix is "
+                            "precomputed (shipped with the parcellation, or given as "
+                            "parcellation_dist_mat/dist_mat). To use a different one, compute "
+                            "it with nispace.nulls.get_distance_matrix() and pass it as "
+                            "dist_mat.", TypeError)
+                    generate_dist_mat = False
+                elif stored_options == options:
+                    generate_dist_mat = False
+
+            if generate_dist_mat and self._parc is None:
                 lgr.critical_raise(
                     "Distance matrix computation requires a parcellation. "
                     "Provide one via NiSpace(parcellation=...).",
                     ValueError,
                 )
+            centroids, parc_resample = options["centroids"], options["parc_resample"]
 
-            if dist_mat_type not in ["cv", "null_maps"]:
-                lgr.critical_raise(f"dist_mat_type = '{dist_mat_type}' not defined",
-                                   ValueError)
-        
-            dist_mat_dict = self._parc_dist_mat
-            generate_dist_mat = True
-            if not force_generate and dist_mat_type in dist_mat_dict:
-                dist_mat = dist_mat_dict[dist_mat_type]
-                if dist_mat is not None:
-                    generate_dist_mat = False
-            
             if generate_dist_mat:
                 _ns_result = self._parc.get_null_space()
                 # for combined parcellations get_null_space returns nested tuple — use sc (MNI) space
@@ -7769,8 +7812,9 @@ class NiSpace:
                     verbose=verbose
                 )
         
-            if store:
+            if store and generate_dist_mat:
                 self._parc_dist_mat[dist_mat_type] = dist_mat
+                self._parc_dist_mat_options[dist_mat_type] = options
 
             return dist_mat
     

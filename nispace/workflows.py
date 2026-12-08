@@ -5,11 +5,180 @@ import matplotlib.pyplot as plt
 
 import logging
 lgr = logging.getLogger(__name__)
+import contextlib
+import contextvars
+import inspect
 from . import NiSpace
-from .utils.utils import set_log, _resolve_renamed
+from .utils.utils import set_log, _resolve_renamed, _check_kwargs
 from .core.constants import _PARC_DEFAULT
-from .core.colocalize import _check_coloc_method
+from .core.colocalize import _check_coloc_method, _coloc_options
 from .datasets import fetch_reference, reference_lib, _check_parcellation
+from .io import parcellate_data
+
+
+# ── step option dicts (#46) ───────────────────────────────────────────────────────────────────
+# A workflow runs NiSpace steps; each step takes a `<step>_kwargs` dict. One place per option:
+# a dict key that duplicates an explicit workflow parameter, or that the workflow sets itself,
+# raises, as does a dict for a step that will not run. All dicts are checked before any data are
+# fetched. Wrapper workflows (xsea, nimare_*) check the user's dicts and then call the inner
+# workflow inside _steps_checked(), so their own defaults pass.
+
+_STEPS_CHECKED = contextvars.ContextVar("nispace_workflow_steps_checked", default=False)
+
+
+@contextlib.contextmanager
+def _steps_checked():
+    token = _STEPS_CHECKED.set(True)
+    try:
+        yield
+    finally:
+        _STEPS_CHECKED.reset(token)
+
+
+def _params(fun):
+    return {n for n, p in inspect.signature(fun).parameters.items()
+            if n != "self" and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)}
+
+
+# keys of each step that duplicate a workflow parameter (value: its name) or that the workflow
+# sets itself (value: None), for every workflow that runs the step
+_RESERVED_BASE = {
+    "fetch_x_kwargs": {"dataset": "x", "collection": "x_collection",
+                       "parcellation": "parcellation", "hemi": "parcellation_hemi",
+                       "verbose": "verbose"},
+    "init_kwargs": {"x": "x", "y": "y", "z": "z", "standardize": "standardize",
+                    "parcellation": "parcellation", "parcellation_labels": "parcellation_labels",
+                    "parcellation_hemi": "parcellation_hemi",
+                    "parcellation_space": "parcellation_space", "data_space": "data_space",
+                    "n_proc": "n_proc", "seed": "seed", "verbose": "verbose"},
+    "clean_y_kwargs": {"n_proc": "n_proc", "verbose": "verbose"},
+    "transform_y_kwargs": {"verbose": "verbose"},
+    "colocalize_kwargs": {"method": "colocalization_method", "n_proc": "n_proc",
+                          "seed": "seed", "verbose": "verbose", "store": None},
+    "permute_kwargs": {"what": None, "method": "colocalization_method", "n_perm": "n_perm",
+                       "seed": "seed", "n_proc": "n_proc", "verbose": "verbose",
+                       "pooled_p": "pooled_p", "store": None, "force_dict": None},
+    "correct_p_kwargs": {"mc_method": "mc_method", "verbose": "verbose", "store": None},
+    "plot_kwargs": {"method": "colocalization_method", "permute_what": None,
+                    "verbose": "verbose"},
+    "correlate_kwargs": {"method": "method", "n_perm": "n_perm", "seed": "seed",
+                         "verbose": "verbose", "store": None},
+}
+
+_STEP_FUNCTIONS = {
+    "fetch_x_kwargs": fetch_reference, "init_kwargs": NiSpace.__init__,
+    "fit_kwargs": parcellate_data, "clean_y_kwargs": NiSpace.clean_y,
+    "transform_y_kwargs": NiSpace.transform_y, "colocalize_kwargs": NiSpace.colocalize,
+    "permute_kwargs": NiSpace.permute, "correct_p_kwargs": NiSpace.correct_p,
+    "plot_kwargs": NiSpace.plot, "correlate_kwargs": NiSpace.correlate_within_region,
+}
+
+
+def _check_step_kwargs(workflow, steps, reserved=None, unused=None, methods=()):
+    """Check a workflow's step dicts before it runs (see the section comment above).
+
+    `steps` maps dict names to the user's dicts; `reserved` adds workflow-specific reserved keys
+    per step ({step: {key: param or None}}); `unused` gives, per step, the reason why the step
+    will not run (None: it runs); `methods` are the colocalization methods (colocalize_kwargs
+    must suit each)."""
+    if _STEPS_CHECKED.get():
+        return
+    reserved, unused = reserved or {}, unused or {}
+    for name, d in steps.items():
+        if not d:
+            continue
+        if unused.get(name):
+            lgr.critical_raise(f"{workflow}(): {name} would have no effect: {unused[name]}.",
+                               TypeError)
+        res = _RESERVED_BASE.get(name, {}) | reserved.get(name, {})
+        for k in d:
+            if k in res:
+                if res[k] is None:
+                    lgr.critical_raise(f"{workflow}(): {name}['{k}'] is set by the workflow and "
+                                       "cannot be changed.", TypeError)
+                lgr.critical_raise(f"{workflow}(): {name}['{k}'] duplicates the workflow "
+                                   f"parameter '{res[k]}'; pass {res[k]}=... instead.", TypeError)
+        allowed = _params(_STEP_FUNCTIONS[name])
+        hint = None
+        if name == "colocalize_kwargs":
+            # each method's own options (colocalize() runs once per method with this dict)
+            opts = [_coloc_options(m) for m in methods]
+            allowed |= set.intersection(*opts) if opts else set()
+        elif name == "permute_kwargs":
+            # deprecated flat null-map options (permute() warns, until 0.2.0)
+            allowed |= {k for k in d if k.startswith(("maps_", "distmat_"))} | {"groups_paired"}
+            hint = "Colocalization options go in colocalize_kwargs."
+        _check_kwargs(lgr, d, allowed - set(res), f"{workflow}({name}=...)", hint=hint)
+
+
+def _base_unused(x, nispace_object):
+    """Why fetch_x_kwargs/init_kwargs/fit_kwargs would have no effect (None: they are used)."""
+    given = "nispace_object is given"
+    fitted = isinstance(nispace_object, NiSpace) and nispace_object._check_fit(raise_error=False)
+    return {
+        "fetch_x_kwargs": given if nispace_object is not None else
+                          (None if isinstance(x, str) and x.lower() in reference_lib
+                           else "x is not the name of a reference dataset"),
+        "init_kwargs": given if nispace_object is not None else None,
+        "fit_kwargs": "the nispace_object is already fitted" if fitted else None,
+    }
+
+
+def _merge_reserved(base, extra):
+    return {k: base.get(k, {}) | (extra or {}).get(k, {}) for k in set(base) | set(extra or {})}
+
+
+def _check_colocalization_steps(workflow, x, nispace_object, y_covariates, n_perm, plot,
+                                methods, dicts, reserved=None):
+    """Step-dict check of colocalization() and the workflows built on it."""
+    if isinstance(methods, str):
+        methods = [methods]
+    _check_step_kwargs(
+        workflow, dicts,
+        reserved=_merge_reserved({"init_kwargs": {"binary_y": "binary_y"},
+                                  "clean_y_kwargs": {"covariates_between": "y_covariates"},
+                                  "permute_kwargs": {"memmap_path": "memmap_path"}}, reserved),
+        unused=_base_unused(x, nispace_object) | {
+            "clean_y_kwargs": None if y_covariates is not None else "y_covariates is None",
+            "permute_kwargs": None if n_perm else f"n_perm={n_perm}",
+            "correct_p_kwargs": None if n_perm else f"n_perm={n_perm}",
+            "plot_kwargs": None if plot else "plot=False"},
+        methods=methods)
+
+
+def _check_group_steps(workflow, x, nispace_object, design, dependent, n_perm, plot, methods,
+                       dicts, reserved=None):
+    """Step-dict check of group_colocalization() and group_xsea()."""
+    if isinstance(methods, str):
+        methods = [methods]
+    # covariates = design columns beyond groups (and subjects)
+    n_cols = 1 if np.ndim(design) == 1 else (np.shape(design)[1] if np.ndim(design) == 2 else 0)
+    by_comparison = {"Y_transform": "comparison_method"}
+    _check_step_kwargs(
+        workflow, dicts,
+        reserved=_merge_reserved({
+            "clean_y_kwargs": {"covariates_between": "design", "protect": "design",
+                               "plot_design_between": "plot_design_between"},
+            "transform_y_kwargs": {"transform": "comparison_method", "groups": "design",
+                                   "subjects": "design"},
+            "colocalize_kwargs": by_comparison,
+            "permute_kwargs": by_comparison | {"groups_dependent": "dependent",
+                                               "groups_paired": "dependent",
+                                               "memmap_path": "memmap_path"},
+            "plot_kwargs": by_comparison}, reserved),
+        unused=_base_unused(x, nispace_object) | {
+            "clean_y_kwargs": None if n_cols > (2 if dependent else 1)
+                              else "design has no covariate columns",
+            "permute_kwargs": None if n_perm else f"n_perm={n_perm}",
+            "correct_p_kwargs": None if n_perm else f"n_perm={n_perm}",
+            "plot_kwargs": None if plot else "plot=False"},
+        methods=methods)
+
+
+# XSEA: set-level options are workflow parameters
+_XSEA_RESERVED = {"colocalize_kwargs": {"xsea": None,
+                                        "xsea_aggregation_method": "xsea_aggregation_method"},
+                  "permute_kwargs": {"xsea": None}}
 
 
 
@@ -28,6 +197,7 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
                    init_kwargs,
                    fit_kwargs,
                    xsea=False,
+                   seed=None,
                    ):
     """Base workflow for colocalization, group comparison, and GSEA.
     Will load X data, initialize NiSpace object. If `xsea`, collection sets with
@@ -120,6 +290,7 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
             parcellation_space=parcellation_space,
             data_space=data_space,
             n_proc=n_proc,
+            seed=seed,
             verbose=verbose,
         ) | init_kwargs
         nsp = NiSpace(**init_kwargs)
@@ -208,8 +379,7 @@ def colocalization(y,
         :meth:`NiSpace.colocalize` for the full list of supported methods.
     mc_method : str or list, default="fdr_bh"
         Multiple-comparisons correction method(s), forwarded to :meth:`NiSpace.correct_p`.
-        If a list, each method is applied and stored separately. An explicit
-        ``"mc_method"`` key inside ``correct_p_kwargs`` overrides this entirely.
+        If a list, each method is applied and stored separately.
     normalize_colocalizations : bool, default=True
         Whether to call :meth:`NiSpace.normalize_colocalizations` after correction
         (z-scores observed colocalizations against their null distribution). Failures
@@ -245,7 +415,7 @@ def colocalization(y,
         Keep the permutation null maps on disk (``.npy`` memmap) instead of in RAM:
         a file path, or ``True`` for a new temporary file. Use it when NiSpace warns
         that the null maps take a lot of memory. Passed to
-        :meth:`~nispace.NiSpace.permute` (``permute_kwargs`` takes precedence).
+        :meth:`~nispace.NiSpace.permute`.
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
@@ -266,6 +436,11 @@ def colocalization(y,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) or that the workflow sets itself raises
+        ``TypeError``, as does a dict for a step that does not run (e.g.
+        ``permute_kwargs`` with ``n_perm=0``). All dicts are checked before any data
+        are loaded.
 
     Returns
     -------
@@ -277,20 +452,26 @@ def colocalization(y,
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
-    if binary_y:
-        init_kwargs.setdefault("binary_y", True)
-    if colocalization_method is None:
-        colocalization_method = "pearson" if binary_y else "spearman"
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
     clean_y_kwargs = {} if clean_y_kwargs is None else dict(clean_y_kwargs)
     colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
     permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
     correct_p_kwargs = {} if correct_p_kwargs is None else dict(correct_p_kwargs)
     plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
-
-    ## COMMON FUNCTIONS: COLOC METHOD VALIDATION, DATA LOADING, INIT,
+    if colocalization_method is None:
+        colocalization_method = "pearson" if binary_y else "spearman"
     if isinstance(colocalization_method, str):
         colocalization_method = [colocalization_method]
+    _check_colocalization_steps(
+        "colocalization", x, nispace_object, y_covariates, n_perm, plot, colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, colocalize_kwargs=colocalize_kwargs,
+             permute_kwargs=permute_kwargs, correct_p_kwargs=correct_p_kwargs,
+             plot_kwargs=plot_kwargs))
+    if binary_y:
+        init_kwargs.setdefault("binary_y", True)
+
+    ## COMMON FUNCTIONS: COLOC METHOD VALIDATION, DATA LOADING, INIT,
     status, nsp, null_maps = _workflow_base(
         x=x, y=y, z=z,
         x_collection=x_collection,
@@ -309,6 +490,7 @@ def colocalization(y,
         fetch_x_kwargs=fetch_x_kwargs,
         init_kwargs=init_kwargs,
         fit_kwargs=fit_kwargs,
+        seed=seed,
         xsea=colocalize_kwargs.get("xsea", False) or permute_kwargs.get("xsea", False),
     )
     status = status | {fun: False for fun in ["clean_y", "colocalize", "permute", "correct_p"]}   
@@ -318,6 +500,8 @@ def colocalization(y,
         clean_y_kwargs = dict(
             how="between",
             covariates_between=y_covariates,
+            n_proc=n_proc,
+            verbose=verbose,
         ) | clean_y_kwargs
         nsp.clean_y(**clean_y_kwargs)
         status["clean_y"] = True
@@ -332,6 +516,9 @@ def colocalization(y,
             colocalize_kwargs_curr = dict(
                 method=method,
                 regress_z=True,
+                n_proc=n_proc,
+                seed=seed,
+                verbose=verbose,
             ) | colocalize_kwargs
             nsp.colocalize(**colocalize_kwargs_curr)
         status["colocalize"] = True
@@ -347,6 +534,8 @@ def colocalization(y,
                 pooled_p=pooled_p,
                 n_perm=n_perm,
                 seed=seed,
+                n_proc=n_proc,
+                verbose=verbose,
                 memmap_path=memmap_path,
             ) | permute_kwargs
             nsp.permute(**permute_kwargs_curr)
@@ -359,13 +548,10 @@ def colocalization(y,
                      "Only raw colocalizations are computed.")
 
     ## CORRECT
-    # normalize mc_method to list; explicit override inside correct_p_kwargs takes precedence
     mc_methods = ([mc_method] if isinstance(mc_method, str) else list(mc_method))
-    if "mc_method" in correct_p_kwargs:
-        mc_methods = [correct_p_kwargs.pop("mc_method")]
     if n_perm and not status["correct_p"]:
         for mc_m in mc_methods:
-            nsp.correct_p(**{"mc_method": mc_m} | correct_p_kwargs)
+            nsp.correct_p(**{"mc_method": mc_m, "verbose": verbose} | correct_p_kwargs)
         status["correct_p"] = True
 
     ## ZSCORE (not for PaSTA, which has no null distribution)
@@ -381,6 +567,7 @@ def colocalization(y,
             plot_kwargs_curr = dict(
                 method=method,
                 permute_what=permuted,
+                verbose=verbose,
             ) | plot_kwargs
             nsp.plot(**plot_kwargs_curr)
 
@@ -498,8 +685,7 @@ def group_colocalization(y, design,
         :meth:`NiSpace.transform_y`.
     mc_method : str or list, default="fdr_bh"
         Multiple-comparisons correction method(s), forwarded to :meth:`NiSpace.correct_p`.
-        If a list, each method is applied and stored separately. An explicit
-        ``"mc_method"`` key inside ``correct_p_kwargs`` overrides this entirely.
+        If a list, each method is applied and stored separately.
     normalize_colocalizations : bool, default=True
         Whether to call :meth:`NiSpace.normalize_colocalizations` after correction.
         Failures are caught and logged as a warning rather than raised.
@@ -533,7 +719,7 @@ def group_colocalization(y, design,
         Keep the permutation null maps on disk (``.npy`` memmap) instead of in RAM:
         a file path, or ``True`` for a new temporary file. Use it when NiSpace warns
         that the null maps take a lot of memory. Passed to
-        :meth:`~nispace.NiSpace.permute` (``permute_kwargs`` takes precedence).
+        :meth:`~nispace.NiSpace.permute`.
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
@@ -560,6 +746,11 @@ def group_colocalization(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) or that the workflow sets itself raises
+        ``TypeError``, as does a dict for a step that does not run (e.g.
+        ``permute_kwargs`` with ``n_perm=0``). All dicts are checked before any data
+        are loaded.
     paired : bool, optional
         Deprecated alias of ``dependent`` (renamed in 0.1.0); will be removed in 0.2.0.
 
@@ -586,6 +777,13 @@ def group_colocalization(y, design,
     ## COMMON FUNCTIONS: DATA LOADING, INIT, YCOLOC METHOD VALIDATION
     if isinstance(colocalization_method, str):
         colocalization_method = [colocalization_method]
+    _check_group_steps(
+        "group_colocalization", x, nispace_object, design, dependent, n_perm, plot,
+        colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, transform_y_kwargs=transform_y_kwargs,
+             colocalize_kwargs=colocalize_kwargs, permute_kwargs=permute_kwargs,
+             correct_p_kwargs=correct_p_kwargs, plot_kwargs=plot_kwargs))
     status, nsp, _ = _workflow_base(
         x=x, y=y, z=z,
         x_collection=x_collection,
@@ -604,6 +802,7 @@ def group_colocalization(y, design,
         fetch_x_kwargs=fetch_x_kwargs,
         init_kwargs=init_kwargs,
         fit_kwargs=fit_kwargs,
+        seed=seed,
         xsea=colocalize_kwargs.get("xsea", False) or permute_kwargs.get("xsea", False),
     )
     status = status | {fun: False for fun in ["clean_y", "transform_y", "colocalize", "permute", "correct_p"]}   
@@ -677,7 +876,9 @@ def group_colocalization(y, design,
             how="between",
             covariates_between=y_covariates,
             protect=protect,
-            plot_design_between=plot_design_between
+            plot_design_between=plot_design_between,
+            n_proc=n_proc,
+            verbose=verbose,
         ) | clean_y_kwargs
         nsp.clean_y(**clean_y_kwargs)
         status["clean_y"] = True
@@ -692,6 +893,7 @@ def group_colocalization(y, design,
             transform=comparison_method,
             groups=design["groups"],
             subjects=design["subjects"] if dependent else None,
+            verbose=verbose,
         ) | transform_y_kwargs
         nsp.transform_y(**transform_y_kwargs)
         status["transform_y"] = True
@@ -703,6 +905,8 @@ def group_colocalization(y, design,
                 method=method,
                 Y_transform=comparison_method,
                 regress_z=True,
+                n_proc=n_proc,
+                seed=seed,
                 verbose=verbose,
             ) | colocalize_kwargs
             nsp.colocalize(**colocalize_kwargs_curr)
@@ -719,6 +923,7 @@ def group_colocalization(y, design,
                 pooled_p=pooled_p,
                 n_perm=n_perm,
                 seed=seed,
+                n_proc=n_proc,
                 verbose=verbose,
                 memmap_path=memmap_path,
             ) | permute_kwargs | {"what": "groups"}
@@ -733,8 +938,6 @@ def group_colocalization(y, design,
 
     ## CORRECT
     mc_methods = ([mc_method] if isinstance(mc_method, str) else list(mc_method))
-    if "mc_method" in correct_p_kwargs:
-        mc_methods = [correct_p_kwargs.pop("mc_method")]
     if n_perm and not status["correct_p"]:
         for mc_m in mc_methods:
             nsp.correct_p(**{"mc_method": mc_m, "verbose": verbose} | correct_p_kwargs)
@@ -866,6 +1069,11 @@ def paired_colocalization(y,
         Extra keyword arguments for :meth:`NiSpace.permute`.
     plot_kwargs : dict, optional
         Extra keyword arguments for :meth:`NiSpace.plot`.
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) or that the workflow sets itself raises
+        ``TypeError``, as does a dict for a step that does not run (e.g.
+        ``permute_kwargs`` with ``n_perm=0``). All dicts are checked before any data
+        are loaded.
 
     Returns
     -------
@@ -884,6 +1092,14 @@ def paired_colocalization(y,
 
     if isinstance(colocalization_method, str):
         colocalization_method = [colocalization_method]
+    _check_step_kwargs(
+        "paired_colocalization",
+        dict(init_kwargs=init_kwargs, fit_kwargs=fit_kwargs, colocalize_kwargs=colocalize_kwargs,
+             permute_kwargs=permute_kwargs, plot_kwargs=plot_kwargs),
+        unused=_base_unused(x, nispace_object) | {
+            "permute_kwargs": None if n_perm else f"n_perm={n_perm}",
+            "plot_kwargs": None if plot else "plot=False"},
+        methods=colocalization_method)
 
     status, nsp, _ = _workflow_base(
         x=x, y=y, z=z,
@@ -902,13 +1118,15 @@ def paired_colocalization(y,
         fetch_x_kwargs={},
         init_kwargs=init_kwargs,
         fit_kwargs=fit_kwargs,
+        seed=seed,
     )
     status = status | {fun: False for fun in ["colocalize", "permute"]}
 
     ## COLOCALIZE
     if not status["colocalize"]:
         for method in colocalization_method:
-            nsp.colocalize(**dict(method=method) | colocalize_kwargs)
+            nsp.colocalize(**dict(method=method, n_proc=n_proc, seed=seed, verbose=verbose)
+                           | colocalize_kwargs)
         status["colocalize"] = True
 
     ## PERMUTE (SPICE — operates on the precomputed N×N matrix, no re-colocalization)
@@ -920,6 +1138,8 @@ def paired_colocalization(y,
                 pooled_p=pooled_p,
                 n_perm=n_perm,
                 seed=seed,
+                n_proc=n_proc,
+                verbose=verbose,
             ) | permute_kwargs
             nsp.permute(**permute_kwargs_curr)
         status["permute"] = True
@@ -933,6 +1153,7 @@ def paired_colocalization(y,
             plot_kwargs_curr = dict(
                 method=method,
                 permute_what="pairs" if n_perm else None,
+                verbose=verbose,
             ) | plot_kwargs
             nsp.plot(**plot_kwargs_curr)
 
@@ -1029,6 +1250,10 @@ def correlate_within_region(x,
         e.g. ``{"r_to_z": False}`` for raw (non-Fisher-z) correlations --
         Fisher-z is the default there, to align with the rest of the toolbox
         (:func:`colocalization`'s own default).
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) raises ``TypeError``, as do ``init_kwargs``/
+        ``fit_kwargs`` with a ``nispace_object`` that does not use them. All dicts are
+        checked before any data are loaded.
 
     Returns
     -------
@@ -1043,6 +1268,11 @@ def correlate_within_region(x,
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
     correlate_kwargs = {} if correlate_kwargs is None else dict(correlate_kwargs)
+    _check_step_kwargs(
+        "correlate_within_region",
+        dict(init_kwargs=init_kwargs, fit_kwargs=fit_kwargs, correlate_kwargs=correlate_kwargs),
+        reserved={"correlate_kwargs": {"X": "x", "Y": "y"}},
+        unused=_base_unused(x, nispace_object))
 
     # 1D-covariate detection: a Series/1D array/list, or a single-column DataFrame/
     # (n_subjects, 1) array, is a subject-length covariate, never a single brain map
@@ -1096,6 +1326,7 @@ def correlate_within_region(x,
         fetch_x_kwargs={},
         init_kwargs=init_kwargs,
         fit_kwargs=fit_kwargs,
+        seed=seed,
     )
     status = status | {"correlate_within_region": False}
 
@@ -1107,7 +1338,8 @@ def correlate_within_region(x,
         if y_is_1d:
             overrides["Y"] = _squeeze_1d(y)
         nsp.correlate_within_region(
-            **dict(method=method, n_perm=n_perm, seed=seed) | overrides | correlate_kwargs
+            **dict(method=method, n_perm=n_perm, seed=seed, verbose=verbose) | overrides
+            | correlate_kwargs
         )
         status["correlate_within_region"] = True
 
@@ -1217,7 +1449,6 @@ def xsea(y,
         ``permute_sets`` below); otherwise ``"spearman"``.
     mc_method : str or list, default="fdr_bh"
         Multiple-comparisons correction method(s), forwarded to :meth:`NiSpace.correct_p`.
-        An explicit ``"mc_method"`` key inside ``correct_p_kwargs`` overrides this entirely.
         For permutation-based FWER control across sets, prefer ``"minP"``/``"step_minP"``
         over ``"maxT"``/``"step_maxT"``: set-level null distributions narrow with set size,
         so maxT's raw-statistic comparison hands the error budget to the smallest sets.
@@ -1265,7 +1496,7 @@ def xsea(y,
         Keep the permutation null maps on disk (``.npy`` memmap) instead of in RAM:
         a file path, or ``True`` for a new temporary file. Use it when NiSpace warns
         that the null maps take a lot of memory. Passed to
-        :meth:`~nispace.NiSpace.permute` (``permute_kwargs`` takes precedence).
+        :meth:`~nispace.NiSpace.permute`.
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
@@ -1290,6 +1521,11 @@ def xsea(y,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) or that the workflow sets itself raises
+        ``TypeError``, as does a dict for a step that does not run (e.g.
+        ``permute_kwargs`` with ``n_perm=0``). All dicts are checked before any data
+        are loaded.
 
     Returns
     -------
@@ -1301,16 +1537,24 @@ def xsea(y,
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
-    if binary_y:
-        init_kwargs.setdefault("binary_y", True)
-    if colocalization_method is None:
-        colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
     clean_y_kwargs = {} if clean_y_kwargs is None else dict(clean_y_kwargs)
     colocalize_kwargs = {} if colocalize_kwargs is None else dict(colocalize_kwargs)
     permute_kwargs = {} if permute_kwargs is None else dict(permute_kwargs)
     correct_p_kwargs = {} if correct_p_kwargs is None else dict(correct_p_kwargs)
     plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
+    if colocalization_method is None:
+        colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
+    _check_colocalization_steps(
+        "xsea", x, nispace_object, y_covariates, n_perm, plot, colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, colocalize_kwargs=colocalize_kwargs,
+             permute_kwargs=permute_kwargs, correct_p_kwargs=correct_p_kwargs,
+             plot_kwargs=plot_kwargs),
+        reserved=_merge_reserved(_XSEA_RESERVED, {"permute_kwargs": {
+            "what": "permute_sets", "sets_X_background": "x_background"}}))
+    if binary_y:
+        init_kwargs.setdefault("binary_y", True)
 
     # GET THE BACKGROUND
     if permute_sets:
@@ -1325,45 +1569,46 @@ def xsea(y,
         if x_background is None:
             lgr.warning(f"Could not fetch background dataset for input x!")
 
-    return colocalization(
-        y=y,
-        x=x, z=z,
-        x_collection=x_collection,
-        standardize=standardize,
-        space=space,
-        data_space=data_space,
-        parcellation_space=parcellation_space,
-        parcellation=parcellation,
-        parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi,
-        y_covariates=y_covariates,
-        colocalization_method=colocalization_method,
-        mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations,
-        pooled_p=pooled_p,
-        plot=plot,
-        n_perm=n_perm,
-        seed=seed,
-        n_proc=n_proc,
-        memmap_path=memmap_path,
-        verbose=verbose,
-        nispace_object=nispace_object,
-        fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs,
-        fit_kwargs=fit_kwargs,
-        clean_y_kwargs=clean_y_kwargs,
-        colocalize_kwargs={
-            "xsea_aggregation_method": xsea_aggregation_method,
-            "xsea": True
-        } | colocalize_kwargs,
-        permute_kwargs={
-            "what": "maps" if not permute_sets else "sets",
-            "maps_which": "Y",
-            "sets_X_background": x_background if permute_sets else None,
-        } | permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs,
-        plot_kwargs=plot_kwargs,
-    )
+    with _steps_checked():
+        return colocalization(
+            y=y,
+            x=x, z=z,
+            x_collection=x_collection,
+            standardize=standardize,
+            space=space,
+            data_space=data_space,
+            parcellation_space=parcellation_space,
+            parcellation=parcellation,
+            parcellation_labels=parcellation_labels,
+            parcellation_hemi=parcellation_hemi,
+            y_covariates=y_covariates,
+            colocalization_method=colocalization_method,
+            mc_method=mc_method,
+            normalize_colocalizations=normalize_colocalizations,
+            pooled_p=pooled_p,
+            plot=plot,
+            n_perm=n_perm,
+            seed=seed,
+            n_proc=n_proc,
+            memmap_path=memmap_path,
+            verbose=verbose,
+            nispace_object=nispace_object,
+            fetch_x_kwargs=fetch_x_kwargs,
+            init_kwargs=init_kwargs,
+            fit_kwargs=fit_kwargs,
+            clean_y_kwargs=clean_y_kwargs,
+            colocalize_kwargs={
+                "xsea_aggregation_method": xsea_aggregation_method,
+                "xsea": True
+            } | colocalize_kwargs,
+            permute_kwargs={
+                "what": "maps" if not permute_sets else "sets",
+                "maps_which": "Y",
+                "sets_X_background": x_background if permute_sets else None,
+            } | permute_kwargs,
+            correct_p_kwargs=correct_p_kwargs,
+            plot_kwargs=plot_kwargs,
+        )
 
 
 def group_xsea(y, design,
@@ -1499,7 +1744,7 @@ def group_xsea(y, design,
         Keep the permutation null maps on disk (``.npy`` memmap) instead of in RAM:
         a file path, or ``True`` for a new temporary file. Use it when NiSpace warns
         that the null maps take a lot of memory. Passed to
-        :meth:`~nispace.NiSpace.permute` (``permute_kwargs`` takes precedence).
+        :meth:`~nispace.NiSpace.permute`.
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
@@ -1527,6 +1772,11 @@ def group_xsea(y, design,
         Additional arguments for p-value correction.
     plot_kwargs : dict, optional
         Additional arguments for plotting.
+        Each ``*_kwargs`` dict goes to its step. A key that duplicates a parameter
+        of this function (e.g. ``n_perm``) or that the workflow sets itself raises
+        ``TypeError``, as does a dict for a step that does not run (e.g.
+        ``permute_kwargs`` with ``n_perm=0``). All dicts are checked before any data
+        are loaded.
     paired : bool, optional
         Deprecated alias of ``dependent`` (renamed in 0.1.0); will be removed in 0.2.0.
 
@@ -1542,43 +1792,52 @@ def group_xsea(y, design,
     :meth:`NiSpace.transform_y` (always run internally) is incompatible with binary Y,
     and group-label permutation raises for ``binary_y=True``.
     """
-    return group_colocalization(
-        y=y, design=design,
-        x=x, z=z,
-        x_collection=x_collection,
-        standardize=standardize,
-        space=space,
-        data_space=data_space,
-        parcellation_space=parcellation_space,
-        parcellation=parcellation,
-        parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi,
-        colocalization_method=colocalization_method,
-        comparison_method=comparison_method,
-        mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations,
-        pooled_p=pooled_p,
-        dependent=dependent,
-        paired=paired,
-        plot_design_between=plot_design_between,
-        plot=plot,
-        n_perm=n_perm,
-        seed=seed,
-        n_proc=n_proc,
-        memmap_path=memmap_path,
-        verbose=verbose,
-        nispace_object=nispace_object,
-        fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs,
-        fit_kwargs=fit_kwargs,
-        clean_y_kwargs=clean_y_kwargs,
-        transform_y_kwargs=transform_y_kwargs,
-        colocalize_kwargs={"xsea": True, "xsea_aggregation_method": xsea_aggregation_method}
-                          | (colocalize_kwargs or {}),
-        permute_kwargs=permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs,
-        plot_kwargs=plot_kwargs,
-    )
+    _check_group_steps(
+        "group_xsea", x, nispace_object, design,
+        bool(dependent) if paired is None else bool(paired), n_perm, plot, colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, transform_y_kwargs=transform_y_kwargs,
+             colocalize_kwargs=colocalize_kwargs, permute_kwargs=permute_kwargs,
+             correct_p_kwargs=correct_p_kwargs, plot_kwargs=plot_kwargs),
+        reserved=_XSEA_RESERVED)
+    with _steps_checked():
+        return group_colocalization(
+            y=y, design=design,
+            x=x, z=z,
+            x_collection=x_collection,
+            standardize=standardize,
+            space=space,
+            data_space=data_space,
+            parcellation_space=parcellation_space,
+            parcellation=parcellation,
+            parcellation_labels=parcellation_labels,
+            parcellation_hemi=parcellation_hemi,
+            colocalization_method=colocalization_method,
+            comparison_method=comparison_method,
+            mc_method=mc_method,
+            normalize_colocalizations=normalize_colocalizations,
+            pooled_p=pooled_p,
+            dependent=dependent,
+            paired=paired,
+            plot_design_between=plot_design_between,
+            plot=plot,
+            n_perm=n_perm,
+            seed=seed,
+            n_proc=n_proc,
+            memmap_path=memmap_path,
+            verbose=verbose,
+            nispace_object=nispace_object,
+            fetch_x_kwargs=fetch_x_kwargs,
+            init_kwargs=init_kwargs,
+            fit_kwargs=fit_kwargs,
+            clean_y_kwargs=clean_y_kwargs,
+            transform_y_kwargs=transform_y_kwargs,
+            colocalize_kwargs={"xsea": True, "xsea_aggregation_method": xsea_aggregation_method}
+                              | (colocalize_kwargs or {}),
+            permute_kwargs=permute_kwargs,
+            correct_p_kwargs=correct_p_kwargs,
+            plot_kwargs=plot_kwargs,
+        )
 
 
 def nimare_colocalization(y,
@@ -1668,11 +1927,21 @@ def nimare_colocalization(y,
     -----
     All other parameters are identical to :func:`colocalization`.
     """
+    if colocalization_method is None:
+        colocalization_method = "pearson" if binary_y else "spearman"
+    _nulls_reserved = {"permute_kwargs": {"maps_nulls": "nimare_nulls"}} \
+        if nimare_nulls is not None else {}
+    _check_colocalization_steps(
+        "nimare_colocalization", x, nispace_object, y_covariates, n_perm, plot,
+        colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, colocalize_kwargs=colocalize_kwargs,
+             permute_kwargs=permute_kwargs, correct_p_kwargs=correct_p_kwargs,
+             plot_kwargs=plot_kwargs),
+        reserved=_nulls_reserved)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     if binary_y:
         init_kwargs.setdefault("binary_y", True)
-    if colocalization_method is None:
-        colocalization_method = "pearson" if binary_y else "spearman"
 
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
     fit_kwargs.setdefault("background_value", {"y": False})
@@ -1684,36 +1953,37 @@ def nimare_colocalization(y,
     else:
         permute_kwargs.setdefault("maps_which", "X")
 
-    return colocalization(
-        y=y, x=x, z=z, x_collection=x_collection,
-        standardize=standardize,
-        space=space,
-        data_space=data_space,
-        parcellation_space=parcellation_space,
-        parcellation=parcellation,
-        parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi,
-        y_covariates=y_covariates,
-        colocalization_method=colocalization_method,
-        mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations,
-        pooled_p=pooled_p,
-        plot=plot,
-        n_perm=n_perm,
-        seed=seed,
-        n_proc=n_proc,
-        memmap_path=memmap_path,
-        verbose=verbose,
-        nispace_object=nispace_object,
-        fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs,
-        fit_kwargs=fit_kwargs,
-        clean_y_kwargs=clean_y_kwargs,
-        colocalize_kwargs=colocalize_kwargs,
-        permute_kwargs=permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs,
-        plot_kwargs=plot_kwargs,
-    )
+    with _steps_checked():
+        return colocalization(
+            y=y, x=x, z=z, x_collection=x_collection,
+            standardize=standardize,
+            space=space,
+            data_space=data_space,
+            parcellation_space=parcellation_space,
+            parcellation=parcellation,
+            parcellation_labels=parcellation_labels,
+            parcellation_hemi=parcellation_hemi,
+            y_covariates=y_covariates,
+            colocalization_method=colocalization_method,
+            mc_method=mc_method,
+            normalize_colocalizations=normalize_colocalizations,
+            pooled_p=pooled_p,
+            plot=plot,
+            n_perm=n_perm,
+            seed=seed,
+            n_proc=n_proc,
+            memmap_path=memmap_path,
+            verbose=verbose,
+            nispace_object=nispace_object,
+            fetch_x_kwargs=fetch_x_kwargs,
+            init_kwargs=init_kwargs,
+            fit_kwargs=fit_kwargs,
+            clean_y_kwargs=clean_y_kwargs,
+            colocalize_kwargs=colocalize_kwargs,
+            permute_kwargs=permute_kwargs,
+            correct_p_kwargs=correct_p_kwargs,
+            plot_kwargs=plot_kwargs,
+        )
 
 
 def nimare_xsea(y,
@@ -1798,11 +2068,21 @@ def nimare_xsea(y,
     (the parcellation's default) instead of NiMARE coordinate-sampling nulls, which is
     functionally equivalent to a plain :func:`xsea` call.
     """
+    if colocalization_method is None:
+        colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
+    _nulls_reserved = {"permute_kwargs": {"maps_nulls": "nimare_nulls"}} \
+        if nimare_nulls is not None else {}
+    _check_colocalization_steps(
+        "nimare_xsea", x, nispace_object, y_covariates, n_perm, plot, colocalization_method,
+        dict(fetch_x_kwargs=fetch_x_kwargs, init_kwargs=init_kwargs, fit_kwargs=fit_kwargs,
+             clean_y_kwargs=clean_y_kwargs, colocalize_kwargs=colocalize_kwargs,
+             permute_kwargs=permute_kwargs, correct_p_kwargs=correct_p_kwargs,
+             plot_kwargs=plot_kwargs),
+        reserved=_merge_reserved(_merge_reserved(_XSEA_RESERVED, {"permute_kwargs": {
+            "what": "permute_sets", "sets_X_background": "x_background"}}), _nulls_reserved))
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     if binary_y:
         init_kwargs.setdefault("binary_y", True)
-    if colocalization_method is None:
-        colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
 
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
     fit_kwargs.setdefault("background_value", {"y": False})
@@ -1811,36 +2091,37 @@ def nimare_xsea(y,
     if nimare_nulls is not None:
         permute_kwargs.setdefault("maps_nulls", nimare_nulls)
 
-    return xsea(
-        y=y, x=x, z=z, x_collection=x_collection,
-        x_background=x_background,
-        standardize=standardize,
-        space=space,
-        data_space=data_space,
-        parcellation_space=parcellation_space,
-        parcellation=parcellation,
-        parcellation_labels=parcellation_labels,
-        parcellation_hemi=parcellation_hemi,
-        y_covariates=y_covariates,
-        colocalization_method=colocalization_method,
-        mc_method=mc_method,
-        normalize_colocalizations=normalize_colocalizations,
-        xsea_aggregation_method=xsea_aggregation_method,
-        permute_sets=permute_sets,
-        pooled_p=pooled_p,
-        plot=plot,
-        n_perm=n_perm,
-        seed=seed,
-        n_proc=n_proc,
-        memmap_path=memmap_path,
-        verbose=verbose,
-        nispace_object=nispace_object,
-        fetch_x_kwargs=fetch_x_kwargs,
-        init_kwargs=init_kwargs,
-        fit_kwargs=fit_kwargs,
-        clean_y_kwargs=clean_y_kwargs,
-        colocalize_kwargs=colocalize_kwargs,
-        permute_kwargs=permute_kwargs,
-        correct_p_kwargs=correct_p_kwargs,
-        plot_kwargs=plot_kwargs,
-    )
+    with _steps_checked():
+        return xsea(
+            y=y, x=x, z=z, x_collection=x_collection,
+            x_background=x_background,
+            standardize=standardize,
+            space=space,
+            data_space=data_space,
+            parcellation_space=parcellation_space,
+            parcellation=parcellation,
+            parcellation_labels=parcellation_labels,
+            parcellation_hemi=parcellation_hemi,
+            y_covariates=y_covariates,
+            colocalization_method=colocalization_method,
+            mc_method=mc_method,
+            normalize_colocalizations=normalize_colocalizations,
+            xsea_aggregation_method=xsea_aggregation_method,
+            permute_sets=permute_sets,
+            pooled_p=pooled_p,
+            plot=plot,
+            n_perm=n_perm,
+            seed=seed,
+            n_proc=n_proc,
+            memmap_path=memmap_path,
+            verbose=verbose,
+            nispace_object=nispace_object,
+            fetch_x_kwargs=fetch_x_kwargs,
+            init_kwargs=init_kwargs,
+            fit_kwargs=fit_kwargs,
+            clean_y_kwargs=clean_y_kwargs,
+            colocalize_kwargs=colocalize_kwargs,
+            permute_kwargs=permute_kwargs,
+            correct_p_kwargs=correct_p_kwargs,
+            plot_kwargs=plot_kwargs,
+        )

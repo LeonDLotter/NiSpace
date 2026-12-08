@@ -3,7 +3,7 @@
 
 Loads a real, previously-computed NiSpace pickle (docs/nb_introduction) and
 runs the real, auto-selected null method (Moran on real Yan200/fsLR
-geometry) both batched and unbatched, forcing maps_use_existing=False so
+geometry) both batched and unbatched, forcing maps_options={"use_existing": False} so
 both runs actually generate fresh null maps rather than reusing the
 pickle's cached ones. See [[feedback_verify_against_real_data]] -- this is
 the check that originally caught a real bug (IndexError from an unguarded
@@ -42,7 +42,7 @@ def test_permute_maps_x_batched_matches_unbatched_real_geometry():
     # n_proc=1: the pickle stores n_proc=4, and starting that worker pool cost ~6 s of this
     # test's ~7 s; parallel dispatch of the fast path is covered in tests/test_permute.py
     nsp_b.permute(what="maps", maps_which="X", n_perm=20, seed=777, n_proc=1,
-                 maps_use_existing=False, maps_batch_size=5, pooled_p=False, verbose=False)
+                 maps_options={"use_existing": False}, maps_batch_size=5, pooled_p=False, verbose=False)
     nsp_u.permute(what="maps", maps_which="X", n_perm=20, seed=777, n_proc=1,
                  maps_use_existing=False, maps_batch_size=False, pooled_p=False, verbose=False)
 
@@ -63,6 +63,6 @@ def test_permute_maps_x_batched_rank_true_no_z_real_data_does_not_crash():
     nsp = NiSpace.from_pickle(_pickle_path("intro02_nsp.pkl.blosc"), verbose=False)
     assert nsp._Z is None
     p = nsp.permute(what="maps", maps_which="X", n_perm=50, seed=1, n_proc=1,
-                    maps_use_existing=False, maps_batch_size=5, pooled_p=False, verbose=False)
+                    maps_options={"use_existing": False}, maps_batch_size=5, pooled_p=False, verbose=False)
     p = nsp.get_p_values(pooled_p=False)
     assert ((p.to_numpy() >= 0) & (p.to_numpy() <= 1)).all()

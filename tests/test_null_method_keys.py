@@ -35,7 +35,7 @@ def dist_mat():
 def _permute(nsp, method, dist_mat, **kw):
     return nsp.permute("maps", maps_method=method, n_perm=N_PERM, seed=1,
                        dist_mat=dist_mat if method != "random" else None,
-                       maps_use_existing=False, **kw)
+                       maps_options={"use_existing": False}, **kw)
 
 
 # ── key helpers ─────────────────────────────────────────────────────────────

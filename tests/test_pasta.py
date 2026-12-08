@@ -60,8 +60,9 @@ def _f32(df):
     return df.to_numpy(dtype=np.float32).astype(float)
 
 
-def _pasta_p(nsp, coords, **kw):
-    nsp.permute("maps", maps_method="pasta", maps_coords=coords, **kw)
+def _pasta_p(nsp, coords, maps_options=None, **kw):
+    nsp.permute("maps", maps_method="pasta", maps_options={"coords": coords} | (maps_options or {}),
+                **kw)
     return nsp.get_p_values(maps_method="pasta")
 
 
@@ -114,7 +115,7 @@ def test_nan_parcels_equal_dropping_them(data):
 @pytest.mark.parametrize("k", [0.0, 0.3, 1.0])
 def test_k_matches_combination_formula(data, k):
     X, Y, coords, lh = data
-    p = _pasta_p(_nsp(X, Y), coords, maps_k=k)
+    p = _pasta_p(_nsp(X, Y), coords, maps_options={"k": k})
     f0, f1 = pasta.pasta_bilateral(_f32(X)[0], _f32(Y)[0], lh, coords).fit_hemi
     z0, z1, w0, w1 = np.arctanh(f0.rX), np.arctanh(f1.rX), f0.nef - 3, f1.nef - 3
     z = (w0 * z0 + w1 * z1) / (w0 + w1)
@@ -125,8 +126,8 @@ def test_k_matches_combination_formula(data, k):
 @pytest.mark.parametrize("k", [-0.1, 1.5, "auto"])
 def test_k_outside_unit_interval_raises(data, k):
     X, Y, coords, _ = data
-    with pytest.raises(ValueError, match="maps_k"):
-        _pasta_p(_nsp(X, Y), coords, maps_k=k)
+    with pytest.raises(ValueError, match="maps_options\\['k'\\]"):
+        _pasta_p(_nsp(X, Y), coords, maps_options={"k": k})
 
 
 def test_one_sided_is_half_two_sided_in_direction_of_combined_r(data):
@@ -180,13 +181,13 @@ def test_hemi_required_without_labels(data):
     labels = [f"p{i}" for i in range(X.shape[1])]
     X, Y = X.set_axis(labels, axis=1), Y.set_axis(labels, axis=1)
     nsp = _nsp(X, Y)
-    with pytest.raises(ValueError, match="maps_hemi"):
+    with pytest.raises(ValueError, match="maps_options"):
         _pasta_p(nsp, coords)
-    p = _pasta_p(nsp, coords, maps_hemi=np.where(lh, "L", "R"))
+    p = _pasta_p(nsp, coords, maps_options={"hemi": np.where(lh, "L", "R")})
     ref = pasta.pasta_bilateral(_f32(X)[0], _f32(Y)[0], lh, coords).pef
     assert p.iloc[0, 0] == pytest.approx(ref, rel=1e-5)
     # a Series is matched to the labels
-    p_s = _pasta_p(nsp, coords, maps_hemi=pd.Series(np.where(lh, "L", "R"), index=labels)[::-1])
+    p_s = _pasta_p(nsp, coords, maps_options={"hemi": pd.Series(np.where(lh, "L", "R"), index=labels)[::-1]})
     assert p_s.iloc[0, 0] == pytest.approx(ref, rel=1e-5)
 
 
@@ -231,7 +232,7 @@ def test_multiple_y_auto_logs_mean_map_hint(data, caplog):
     X, Y, coords, _ = data
     nsp = _nsp(X, Y)
     with caplog.at_level(logging.INFO):
-        nsp.permute("maps", maps_method="pasta", maps_coords=coords, verbose=True)
+        nsp.permute("maps", maps_method="pasta", maps_options={"coords": coords}, verbose=True)
     assert "transform_y('mean(y)')" in caplog.text
     assert "pooled_p is not applied" not in caplog.text
 
@@ -272,7 +273,7 @@ def test_unsupported_methods_raise(data, method, with_z, match):
 def test_tuple_raises(data, kw, match):
     X, Y, coords, _ = data
     with pytest.raises(ValueError, match=match):
-        _nsp(X, Y).permute("maps", maps_coords=coords, **kw)
+        _nsp(X, Y).permute("maps", maps_options={"coords": coords}, **kw)
 
 
 def test_maps_nulls_raises(data):
@@ -325,7 +326,7 @@ def test_colocalization_workflow(data, caplog):
         nsp = workflows.colocalization(
             y=Y.iloc[:1], x=X, parcellation=None, colocalization_method="pearson",
             plot=False, verbose=False,
-            permute_kwargs={"maps_method": "pasta", "maps_coords": coords})
+            permute_kwargs={"maps_method": "pasta", "maps_options": {"coords": coords}})
     assert "null colocalizations" not in caplog.text  # normalization skipped, no error
     p = nsp.get_p_values()
     ref = pasta.pasta_bilateral(_f32(X)[2], _f32(Y)[0], lh, coords).pef
@@ -343,7 +344,7 @@ def test_group_colocalization_workflow_raises(data):
         workflows.group_colocalization(
             y=Y, design=design, x=X, parcellation=None, plot=False, verbose=False,
             n_perm=20,
-            permute_kwargs={"maps_method": "pasta", "maps_coords": coords})
+            permute_kwargs={"maps_method": "pasta", "maps_options": {"coords": coords}})
 
 
 # --- no null distribution: normalization, z plots, z sorting ---
@@ -417,6 +418,6 @@ def test_log_header_says_parametric(data, caplog):
     X, Y, coords, _ = data
     nsp = _nsp(X, Y)
     with caplog.at_level(logging.INFO):
-        nsp.permute("maps", maps_method="pasta", maps_coords=coords, verbose=True)
+        nsp.permute("maps", maps_method="pasta", maps_options={"coords": coords}, verbose=True)
     assert "Estimate parametric p values (PaSTA)" in caplog.text
     assert "non-parametric" not in caplog.text
