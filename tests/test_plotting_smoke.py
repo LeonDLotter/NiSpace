@@ -70,9 +70,20 @@ def test_plot_categorical_z_values_requires_normalize_first(permuted_nispace):
     assert isinstance(fig, plt.Figure)
 
 
-def test_plot_kind_brain_raises_not_implemented(permuted_nispace):
-    with pytest.raises(NotImplementedError):
+def test_plot_kind_brain_points_to_plot_brain(permuted_nispace):
+    with pytest.raises(NotImplementedError, match=r"plot_brain\(\)"):
         permuted_nispace.plot(kind="brain", show=False, verbose=False)
+
+
+@pytest.mark.parametrize("kind", ["polar", "nullhist", "annotated"])
+def test_plot_planned_kinds_name_release_and_issue(permuted_nispace, kind):
+    with pytest.raises(NotImplementedError, match=r"0\.2\.0.*issues/95"):
+        permuted_nispace.plot(kind=kind, show=False, verbose=False)
+
+
+def test_plot_unknown_kind_raises_before_auto(permuted_nispace):
+    with pytest.raises(ValueError, match="Unknown kind 'bar'.*'auto'"):
+        permuted_nispace.plot(kind="bar", show=False, verbose=False)
 
 
 def test_plot_categorical_sort_by_truncates_with_n_categories(permuted_nispace):

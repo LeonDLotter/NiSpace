@@ -293,15 +293,19 @@ def test_plot_correlation_options(permuted, kw):
         permuted.plot(kind="correlation", show=False, verbose=False, **kw)
 
 
-def test_plot_correlation_warns_on_categorical_only_parameters(permuted, caplog):
-    with caplog.at_level(logging.WARNING, logger="nispace"):
-        permuted.plot(kind="correlation", Y_maps="y0", show=False, verbose=False)
-    assert "only apply to kind='categorical'" not in caplog.text
-    with caplog.at_level(logging.WARNING, logger="nispace"):
+def test_plot_correlation_raises_on_categorical_only_parameters(permuted):
+    permuted.plot(kind="correlation", Y_maps="y0", show=False, verbose=False)   # defaults: fine
+    with pytest.raises(TypeError, match="'plot_nulls', 'sort_by', 'nullplot_kwargs' are "
+                                        "options of the results plots"):
         permuted.plot(kind="correlation", Y_maps="y0", sort_by="p", plot_nulls=False,
                       nullplot_kwargs={"bands": {"plot": False}}, show=False, verbose=False)
-    assert ("'plot_nulls', 'sort_by', 'nullplot_kwargs' only apply to kind='categorical' "
-            "and have no effect here") in caplog.text
+
+
+@pytest.mark.parametrize("kw", [{"stats": ["rho"]}, {"xsea": True}, {"values": "z"},
+                                {"n_categories": 10}, {"p_dict": {}}])
+def test_plot_correlation_raises_per_categorical_parameter(permuted, kw):
+    with pytest.raises(TypeError, match=repr(next(iter(kw)))):
+        permuted.plot(kind="correlation", Y_maps="y0", show=False, verbose=False, **kw)
 
 
 @pytest.mark.parametrize("kind", ["glass", "slice"])
@@ -338,7 +342,9 @@ _AUDITED = {
     "nispace.nulls.nulls_variomoran": "nulls_moran",
     "nispace.nulls.generate_null_maps": "_null_method_options per method",
     "nispace.plotting.move_legend_fig_to_ax": "matplotlib Legend (explicit)",
-    "nispace.plotting.heatmap": "matplotlib colorbar/legend (raise)",
+    "nispace.plotting.heatmap": "_check_kwargs / _merge_opts on all *_kwargs",
+    "nispace.core.plot_layout.side_legend": "colorbar_kwargs -> Figure.colorbar (explicit "
+                                            "Colorbar signature); callers validate first",
     "nispace.plotting.view_surf": "nilearn view_surf, fetch_* (explicit)",
     "nispace.plotting.brainplot": "nilearn _plot_surf (explicit) / matplotlib artists (raise)",
     "nispace.stats.coloc.pls": "sklearn (explicit)",

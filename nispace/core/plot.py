@@ -12,7 +12,7 @@ from ..utils.utils import _check_kwargs
 # call accepts depends on the mode (scatter vs. one line per Y row)
 _CORR_PLOT_KEYS = ["ranks", "standardize", "color_by", "groups", "line_labels", "max_panels",
                    "ncols", "line", "points", "mean_line", "palette", "scatter_kws", "line_kws",
-                   "mean_line_kws", "sharey", "box_aspect"]
+                   "mean_line_kws", "sharey", "box_aspect", "fontsize"]
 
 
 def _check_corr_plot_kwargs(kwargs, mode):
@@ -20,8 +20,11 @@ def _check_corr_plot_kwargs(kwargs, mode):
                   signature=_CORR_PLOT_KEYS,
                   hint="'points', 'mean_line', 'palette' and 'mean_line_kws' apply only with "
                        "several Y rows (one line per row); 'line' only to the scatter mode.")
-from ..plotting import (catplot, nullplot, nice_stats_labels, nice_target_label, print_significance,
-                        _pet_map_label)
+from . import plot_layout as _layout
+from ..plotting import (catplot, nullplot, nice_stats_labels, nice_stat_label, nice_target_label, print_significance,
+                        _pet_map_label, _catplot_color_scale, _nullplot_opts, _null_legend_rows,
+                        _NullLinesProxy, _NullLinesHandler)
+import seaborn as sns
 
 
 def _set_size_labels(X):
@@ -45,17 +48,28 @@ def _set_size_labels(X):
     return out
 
 
+# plot(plot_nulls=...) styles of the null distribution in the categorical plot; True = "lines"
+# with several X maps, "violins" with one
+_NULL_STYLES = ("lines", "bands", "violins")
+_PLANNED_PLOT_KINDS = ("polar", "nullhist", "annotated")   # plot(kind=...) planned for 0.2.0 (#95)
+
+
 def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                       values="coloc", mc_method=None,
                       sort_order=None,
                       annot_p=True, z_method="robust",
                       title=None, fig=None, ax=None, figsize=None,
                       kwargs=None, null_kwargs=None, clean_labels=True, rho_is_z=False,
-                      set_sizes=None):
+                      set_sizes=None, null_style=None, method=None):
 
     # kwargs
-    kwargs = {} if kwargs is None else kwargs
+    kwargs = {} if kwargs is None else dict(kwargs)
     null_kwargs = {} if null_kwargs is None else dict(null_kwargs)
+    # the legend and colorbar follow the shared layout (core.plot_layout): of the old legend
+    # options, only "plot" (show it) and kwargs={"title": ...} remain
+    leg_opts = _legend_opts(kwargs.pop("legend", None), "plot_kwargs['legend']")
+    null_leg_opts = _legend_opts(null_kwargs.pop("legend", None), "nullplot_kwargs['legend']")
+    fontsize = _layout.base_fontsize(kwargs.pop("fontsize", None))
 
     # column names
     colocs_df = colocs_df.copy()
@@ -148,12 +162,18 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
         )
     
     # null data
+    n_null_rows = colocs_df.shape[0]
+    n_perm_null = 0
     if nulls_dict:
         tmp = []
         for c_nulls, c_colocs in zip(nulls_dict[stat].keys(), colocs_df.columns):
-            null_vals = (
+            null_arr = np.asarray(
                 nulls_dict[stat][c_nulls] if isinstance(nulls_dict[stat], dict) else nulls_dict[stat]
-            ).mean(axis=0)  # → 1D array of null permutation values
+            )
+            # → 1D array of null permutation values; with several Y rows, the null of their
+            # mean (pooled p: stored as such; per-row nulls: averaged here)
+            null_vals = null_arr.mean(axis=0) if null_arr.ndim > 1 else null_arr
+            n_perm_null = max(n_perm_null, int(np.isfinite(np.asarray(null_vals, float)).sum()))
             if values == "z":
                 # transform to z-space using the same method as the observed z-scores
                 med = np.nanmedian(null_vals)
@@ -167,13 +187,13 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
     
     # default args
     if values == "z":
-        stat_label = f"{nice_stats_labels(stat)} (null-normalized Z)"
-        legend_title = f"{nice_stats_labels(stat)} (Z)"
+        stat_label = f"{nice_stat_label(stat, method)} (null-normalized Z)"
+        legend_title = f"{nice_stat_label(stat, method)} (Z)"
     elif values == "p":
         stat_label = r"$-\log_{10}(p)$"
         legend_title = stat_label
     else:
-        stat_label = nice_stats_labels(stat)
+        stat_label = nice_stat_label(stat, method)    # rho: ρ (Spearman) or r (Pearson)
         if stat == "rho" and rho_is_z:   # stored on the Fisher-z scale (colocalize(r_to_z=True))
             stat_label = f"$z$({stat_label})"
         legend_title = stat_label
@@ -182,39 +202,56 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
     elif title == True:
         title = stat_label
     catplot_kwargs = {
-        "legend": {"kwargs": {"title": legend_title}},
+        "legend": {"plot": False},          # shared legend, built at the end
         "color_how": "cont",
         "color_which": "auto",
         "sort_categories": False  # sorting is done above via sort_order
     }
+    _null_note = f"{n_perm_null} permutations" + ("" if n_null_rows == 1
+                                                  else f"\n(mean of {n_null_rows} Y maps)")
     nullplot_kwargs = {
-        "legend": {"kwargs": {"title": legend_title}},
+        "legend": {"plot": False},
         "color_which": "Greys",
-        "bands": {"alpha": 0.15, "edgealpha": 0.5, "label_prefix": f"Null perc. "},
-        "median_line": {"label": "Null median"}
+        "bands": {"alpha": 0.15, "edgealpha": 0.5, "label_prefix": "Perc. "},
+        "median_line": {"label": "Median"},
+        "lines": {"label": _null_note},
     }
 
     # one X:
     if colocs_df.shape[1] == 1:
         catplot_kwargs["categorical_axis"] = "x"
-        catplot_kwargs["labels"] = {"x": "", "y": stat_label, "title": title}
+        catplot_kwargs["labels"] = {"x": "", "y": stat_label}
         nullplot_kwargs["categorical_axis"] = "x"
-        nullplot_kwargs["violins"] = {"plot": True, "legend": "brief", "label": f"Null distr."}
-        nullplot_kwargs["bands"] = {"plot": False}
-        nullplot_kwargs["median_line"] = {"plot": False}
-        
+        null_style = null_style or "violins"
+
     # multiple X:
     else:
         catplot_kwargs["categorical_axis"] = "y"
-        catplot_kwargs["labels"] = {"x": stat_label, "y": "", "title": title}
+        catplot_kwargs["labels"] = {"x": stat_label, "y": ""}
         nullplot_kwargs["categorical_axis"] = "y"
+        null_style = null_style or "lines"
+
+    # null display: one style on, the others off
+    if null_style not in _NULL_STYLES:
+        lgr.critical_raise(f"Unknown null style {null_style!r}; use one of "
+                           f"{list(_NULL_STYLES)}.", ValueError)
+    nullplot_kwargs["lines"]["plot"] = null_style == "lines"
+    nullplot_kwargs["bands"]["plot"] = null_style == "bands"
+    nullplot_kwargs["median_line"]["plot"] = null_style == "bands"
+    if null_style == "bands" and colocs_df.shape[1] == 1:
+        lgr.critical_raise("plot_nulls='bands' needs several X maps (the bands join them); "
+                           f"with one X map use one of {[s for s in _NULL_STYLES if s != 'bands']}.",
+                           ValueError)
+    nullplot_kwargs["violins"] = {"plot": null_style == "violins", "label": _null_note}
+    if colocs_df.shape[1] > 1:   # several X: grey outlines behind the observed values
+        nullplot_kwargs["violins"]["kwargs"] = {"zorder": -200, "edgecolor": "0.4",
+                                                "linewidth": 0.8}
         
     # one Y:
     if colocs_df.shape[0] == 1:
         catplot_kwargs["bars"] = {"plot": True, "label": stat_label}
         catplot_kwargs["scatters"] = {"plot": False}
         catplot_kwargs["errorbars"] = {"plot": False}
-        catplot_kwargs["legend"] |= {"plot": True}
         catplot_kwargs["dots"] = {"plot": False}
         
     # multiple Y: suppress individual dot/errorbar labels — combined entry added at the end
@@ -228,7 +265,11 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
             catplot_kwargs[k] = catplot_kwargs[k] | v
         else:
             catplot_kwargs[k] = v
-    nullplot_kwargs = nullplot_kwargs | null_kwargs
+    for k, v in (null_kwargs or {}).items():
+        if isinstance(nullplot_kwargs.get(k), dict) and isinstance(v, dict):
+            nullplot_kwargs[k] = nullplot_kwargs[k] | v
+        else:
+            nullplot_kwargs[k] = v
     
     # make sure that both have same axis orientation
     nullplot_kwargs["categorical_axis"] = catplot_kwargs["categorical_axis"]
@@ -275,7 +316,6 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
         if "plot" in locals():
             nullplot_kwargs = nullplot_kwargs | {
                 "labels": {
-                    "title": ax.get_title(),
                     "x": ax.get_xlabel(),
                     "y": ax.get_ylabel(),
                 }
@@ -284,11 +324,11 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                         **nullplot_kwargs)
 
     # draw reference lines after render — forced lines extend the axis if needed
+    _ref_handles, _ref_labels = [], []
     if _ref_specs:
         lims = list(ax.get_ylim() if cont_on_y else ax.get_xlim())
         set_lims = ax.set_ylim if cont_on_y else ax.set_xlim
         draw_fn = ax.axhline if cont_on_y else ax.axvline
-        _ref_handles, _ref_labels = [], []
         _labels_seen = set()
         for spec in _ref_specs:
             force = spec.get("force", False)
@@ -311,27 +351,9 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                         _ref_handles.append(h)
                         _ref_labels.append(label)
                         _labels_seen.add(label)
-        if _ref_handles:
-            leg = ax.get_legend()
-            if leg is not None:
-                # move_legend_fig_to_ax builds the legend via internal box extension,
-                # so legend_handles is empty; read the children boxes directly instead
-                old_boxes = leg.get_children()[0].get_children()[:]
-                ex_title = leg.get_title().get_text()
-                leg_kwargs = {"title": ex_title, "loc": leg._loc}
-                if leg._bbox_to_anchor is not None:
-                    try:
-                        pts = leg._bbox_to_anchor._bbox.get_points()
-                        norms = np.max(np.abs(pts), axis=1)
-                        leg_kwargs["bbox_to_anchor"] = tuple(pts[norms.argmax()])
-                    except Exception:
-                        leg_kwargs["bbox_to_anchor"] = (1.03, 0.5)
-                new_leg = ax.legend(_ref_handles, _ref_labels, **leg_kwargs)
-                new_leg.get_children()[0].get_children()[:0] = old_boxes
-            else:
-                ax.legend(handles=_ref_handles, labels=_ref_labels)
 
     # significance annotations
+    _sig_handles, _sig_labels = [], []
     if annot_p is not False and p_df is not None and values not in ("p",):
         if p_df.shape[0] > 1:
             lgr.warning(
@@ -358,53 +380,173 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
                 categorical_axis=catplot_kwargs["categorical_axis"],
             )
 
-            if _sig_handles:
-                leg = ax.get_legend()
-                if leg is not None:
-                    old_boxes = leg.get_children()[0].get_children()[:]
-                    ex_title = leg.get_title().get_text()
-                    leg_kwargs = {"title": ex_title, "loc": leg._loc}
-                    if leg._bbox_to_anchor is not None:
-                        try:
-                            pts = leg._bbox_to_anchor._bbox.get_points()
-                            norms = np.max(np.abs(pts), axis=1)
-                            leg_kwargs["bbox_to_anchor"] = tuple(pts[norms.argmax()])
-                        except Exception:
-                            leg_kwargs["bbox_to_anchor"] = (1.03, 0.5)
-                    new_leg = ax.legend(_sig_handles, _sig_labels, **leg_kwargs)
-                    new_leg.get_children()[0].get_children()[:0] = old_boxes
-                else:
-                    ax.legend(handles=_sig_handles, labels=_sig_labels)
 
-    # combined dot + CI legend entry for multi-Y mode (HandlerTuple overlays both icons)
-    if colocs_df.shape[0] > 1:
-        _dot_proxy = mpl.lines.Line2D(
-            [], [], marker="o", linestyle="none", color="k",
-            markerfacecolor=(1, 1, 1, 0.8), markeredgewidth=1, markersize=5)
-        _eb_proxy = mpl.lines.Line2D([], [], color="k", linewidth=1)
-        leg = ax.get_legend()
-        if leg is not None:
-            old_boxes = leg.get_children()[0].get_children()[:]
-            ex_title = leg.get_title().get_text()
-            leg_kwargs = {
-                "title": ex_title, "loc": leg._loc,
-                "handler_map": {tuple: HandlerTuple(ndivide=1, pad=0)}
-            }
-            if leg._bbox_to_anchor is not None:
-                try:
-                    pts = leg._bbox_to_anchor._bbox.get_points()
-                    norms = np.max(np.abs(pts), axis=1)
-                    leg_kwargs["bbox_to_anchor"] = tuple(pts[norms.argmax()])
-                except Exception:
-                    leg_kwargs["bbox_to_anchor"] = (1.03, 0.5)
-            new_leg = ax.legend([(_dot_proxy, _eb_proxy)], ["Observed mean\n(95% CI)"], **leg_kwargs)
-            new_leg.get_children()[0].get_children().extend(old_boxes)
-        else:
-            ax.legend(handles=[(_dot_proxy, _eb_proxy)], labels=["Observed mean\n(95% CI)"],
-                      handler_map={tuple: HandlerTuple(ndivide=1, pad=0)})
+    # LEGEND: shared layout (core.plot_layout), as in the heatmap -------------------------------
+    sections = []
+    if leg_opts["plot"]:
+        if colocs_df.shape[0] > 1 and (catplot_kwargs.get("dots", {}).get("plot", True)
+                                        or catplot_kwargs.get("scatters", {}).get("plot", True)):
+            rows = []
+            if catplot_kwargs.get("dots", {}).get("plot", True):
+                dot = mpl.lines.Line2D([], [], marker="o", linestyle="none", color="k",
+                                       markerfacecolor=(1, 1, 1, 0.8), markeredgewidth=1,
+                                       markersize=5)
+                ci = mpl.lines.Line2D([], [], color="k", linewidth=1)
+                rows.append(((dot, ci) if catplot_kwargs.get("errorbars", {}).get("plot", True)
+                             else dot, f"Mean of {colocs_df.shape[0]} Y maps"
+                             + ("\n(95% CI)" if catplot_kwargs.get("errorbars", {}).get("plot", True)
+                                else "")))
+            if catplot_kwargs.get("scatters", {}).get("plot", True):
+                rows.append((mpl.lines.Line2D([], [], marker="o", linestyle="none", color="0.5",
+                                              alpha=0.5, markeredgewidth=0, markersize=4),
+                             "Single Y maps"))
+            sections.append(("Observed", rows, False))
+        if nulls_dict is not None and null_leg_opts["plot"]:
+            _no = {k: nullplot_kwargs.get(k) for k in ("lines", "bands", "median_line", "violins")}
+            rows = _null_legend_rows(*_nullplot_opts(**_no),
+                                     color_which=nullplot_kwargs.get("color_which", "Greys"),
+                                     quantiles_below_median=nullplot_kwargs.get(
+                                         "quantiles_below_median", (0.01, 0.05, 0.25)))
+            if null_style == "bands":     # the note on its own line, the rows are percentiles
+                rows = [(None, _null_note)] + rows
+            sections.append((null_leg_opts["title"] or "Null distribution", rows, False))
+        sig_rows = list(zip(_sig_handles, _sig_labels)) + list(zip(_ref_handles, _ref_labels))
+        if sig_rows:
+            sections.append(("Significance", sig_rows, False))
+
+        # colorbar: the colour scale of the observed values (as catplot resolves it)
+        _limits = dict(catplot_kwargs.get("limits") or {})
+        color_var, cmap_name, crange = _catplot_color_scale(
+            colocs_df_melt, "X", stat, catplot_kwargs.get("color_how", "cont"),
+            catplot_kwargs.get("color_which", "auto"), catplot_kwargs.get("color_center"),
+            _limits.get("color"))
+        cmap = norm = None
+        if color_var == stat and crange is not None:
+            cmap = sns.color_palette(cmap_name, as_cmap=True)
+            norm = mpl.colors.Normalize(*crange)
+        _layout.side_legend(ax, sections, fontsize, cmap=cmap, norm=norm,
+                            colorbar_label=leg_opts["title"] or legend_title,
+                            handler_map={tuple: HandlerTuple(ndivide=1, pad=0),
+                                         _NullLinesProxy: _NullLinesHandler()})
+
+    _layout.style_axes(ax, fontsize, title)
+    return fig, ax, plot
+
+
+def _legend_opts(opts, where):
+    """Legend options of the categorical plot: {"plot": bool, "title": str or None}."""
+    opts = {} if opts is None else dict(opts)
+    hint = ("The legend follows the layout shared with the heatmap; it accepts only 'plot' and "
+            "kwargs={'title': ...}.")
+    _check_kwargs(lgr, opts, {"plot", "kwargs"}, where, hint=hint)
+    kw = dict(opts.get("kwargs") or {})
+    _check_kwargs(lgr, kw, {"title"}, f"{where}['kwargs']", hint=hint)
+    return {"plot": opts.get("plot", True), "title": kw.get("title")}
+
 
     return fig, ax, plot
 
+
+
+# HEATMAP ==========================================================================================
+
+# plot(kind="heatmap", plot_kwargs=...) keys
+_HEATMAP_PLOT_KEYS = {"encoding", "transpose", "cmap", "vmin", "vmax", "center", "cell",
+                      "colorbar_label", "mask", "xlabel_rotation", "fontsize", "colorbar_kwargs",
+                      "symbol_kwargs", "group_kwargs"}
+
+
+def _heatmap_value_label(method, stat, values, rho_is_z):
+    """Colour-scale label; the same wording as the categorical plot for the same values. The
+    heatmap shows rho back-transformed (tanh), so its label is the plain correlation label."""
+    base = nice_stats_labels(method) if stat == "rho" else nice_stats_labels(stat)
+    if values == "z":
+        return f"{base} (null-normalized Z)"
+    return base
+
+
+def _plot_heatmap(colocs_df, stat, method, p_df=None, pc_df=None, z_df=None,
+                  values="coloc", mc_method=None, annot_p=True, title=None, ax=None,
+                  figsize=None, kwargs=None, rho_is_z=False, set_sizes=None, xsea=False):
+    """Heatmap of one stored result (Y rows x X columns): X maps on rows, Y maps on columns.
+
+    colour = colocalization (rho back-transformed with tanh if stored as Fisher z) or Z;
+    size = abs(Z) of each cell against its own null (`z_df`, if given, ``values="coloc"``);
+    symbols ☆/★ from `p_df` / `pc_df` per cell. A pooled p-value (one row for several Y rows)
+    tests each X map, not each cell: then the X labels are marked (bold + ★, or ☆) instead."""
+    from ..plotting import heatmap
+    kwargs = {} if kwargs is None else dict(kwargs)
+    _check_kwargs(lgr, kwargs, _HEATMAP_PLOT_KEYS, "plot(kind='heatmap') plot_kwargs")
+    transpose = kwargs.pop("transpose", False)
+
+    back = (lambda a: np.tanh(a)) if (stat == "rho" and rho_is_z and values == "coloc") \
+        else (lambda a: a)
+    data = back(colocs_df.astype(float))
+    n_y = data.shape[0]
+
+    # p-values: per cell, or pooled (one row per X for several Y rows)
+    pooled = p_df is not None and p_df.shape[0] == 1 and n_y > 1
+    p_cell = None if (p_df is None or pooled) else p_df.reindex_like(data)
+    pc_cell = None if (pc_df is None or pooled or p_cell is None) else pc_df.reindex_like(data)
+    if annot_p is False:
+        p_cell = pc_cell = None
+    z_cell = None
+    if values == "coloc" and z_df is not None and z_df.shape == data.shape:
+        z_cell = z_df.reindex_like(data).astype(float)
+
+    # labels: X (cleaned as in the categorical plot, XSEA set sizes), Y (cleaned map IDs)
+    x_idx = data.columns
+    if xsea:
+        x_lab = [f"{l} {set_sizes[l]}" if set_sizes and l in set_sizes else str(l) for l in x_idx]
+        x_groups = None
+    else:
+        x_lab = _clean_map_labels(x_idx)
+        x_groups = (list(x_idx.get_level_values("set"))
+                    if isinstance(x_idx, pd.MultiIndex) and "set" in x_idx.names else None)
+    y_lab = _clean_map_labels(data.index)
+
+    # pooled p: mark the X labels (the test is per X map, not per cell)
+    if pooled and annot_p is not False:
+        pv = np.asarray(p_df, float).ravel()
+        pcv = None if pc_df is None else np.asarray(pc_df, float).ravel()
+        for i in range(len(x_lab)):
+            if pcv is not None and pcv[i] < 0.05:
+                x_lab[i] = f"{x_lab[i]} ★"
+            elif pv[i] < 0.05:
+                x_lab[i] = f"{x_lab[i]} ☆"
+
+    # orientation: X on rows (default) or columns
+    def _o(df):
+        return None if df is None else (df.values if transpose else df.values.T)
+    rows_lab, cols_lab = (y_lab, x_lab) if transpose else (x_lab, y_lab)
+    groups = {"col_groups" if transpose else "row_groups": x_groups} if x_groups else {}
+
+    encoding = kwargs.pop("encoding", "auto")
+    if encoding == "auto":
+        encoding = "z" if z_cell is not None else ("tiers" if p_cell is not None else None)
+    cell = kwargs.pop("cell", "auto")
+    if encoding == "z" and z_cell is None:
+        lgr.critical_raise("encoding='z' needs null distributions (permute() with map or group "
+                           "nulls; PaSTA has none).", ValueError)
+    if encoding == "tiers" and p_cell is None:
+        lgr.critical_raise("encoding='tiers' needs per-cell p-values (permute(), not pooled_p).",
+                           ValueError)
+
+    res = heatmap(
+        _o(data), ax=ax, p=_o(p_cell), pc=_o(pc_cell), z=_o(z_cell), encoding=encoding,
+        mc_method=mc_method, xticklabels=cols_lab, yticklabels=rows_lab,
+        colorbar_label=kwargs.pop("colorbar_label",
+                                  _heatmap_value_label(method, stat, values, rho_is_z)),
+        cell=cell, figsize=figsize, **groups, **kwargs)
+    # pooled-significant X labels in bold, as in the categorical plot
+    if pooled and annot_p is not False:
+        ticks = res.ax.get_xticklabels() if transpose else res.ax.get_yticklabels()
+        for t in ticks:
+            if t.get_text().endswith("★"):
+                t.set_fontweight("bold")
+    if title:
+        _layout.set_title(res.ax, title, _layout.base_fontsize(kwargs.get("fontsize")))
+    return res.fig, res.ax, res
 
 
 # CORRELATION (SCATTER) PLOT =======================================================================
@@ -412,11 +554,46 @@ def _plot_categorical(colocs_df, stat, nulls_dict=None, p_df=None, pc_df=None,
 _COMPARTMENT_COLORS = {"Cortex": "#4C72B0", "Subcortex": "#DD8452"}
 
 
+def _key_value_label(lab, drop=("pub",)):
+    """Readable form of a BIDS-like 'key-value_key-value' map ID: the first value (upper case
+    for a short diagnosis, 'dx'), the other values in brackets; `drop` keys and 'age-allages'
+    left out. E.g. 'dx-bd_age-adult_pub-hibar2018' -> 'BD (adult)'. None if `lab` is not of
+    that form."""
+    parts = [p.split("-", 1) for p in lab.split("_")]
+    if len(parts) < 2 or not all(len(p) == 2 and p[0] and p[1] for p in parts):
+        return None
+    d = dict(parts)
+    keys = [k for k in d if k not in drop and not (k == "age" and d[k] == "allages")]
+    if not keys:
+        return None
+    first = d[keys[0]]
+    if keys[0] == "dx" and len(first) <= 5:
+        first = first.upper()
+    elif first.islower():
+        first = first.capitalize()
+    rest = [d[k] for k in keys[1:]]
+    return f"{first} ({', '.join(rest)})" if rest else first
+
+
 def _clean_map_label(label):
-    """Readable map label: 'target-D23_tracer-flb457_n-55_..._pub-sandiego2015' -> 'D23
-    (Sandiego2015, n=55)' (same convention as the categorical plot); else the label itself."""
+    """Readable map label: PET IDs 'target-D23_tracer-flb457_n-55_..._pub-sandiego2015' -> 'D23
+    (Sandiego2015, n=55)' (same convention as the categorical plot); other 'key-value' IDs ->
+    first value + the others in brackets (:func:`_key_value_label`); else the label itself."""
     lab = str(label[-1] if isinstance(label, tuple) else label)
-    return _pet_map_label(lab) or nice_target_label(lab)
+    return _pet_map_label(lab) or _key_value_label(lab) or nice_target_label(lab)
+
+
+def _clean_map_labels(labels):
+    """:func:`_clean_map_label` for a list of maps, kept unique: where cleaning would merge
+    distinct maps (e.g. 'feature-evolexpansion_pub-hill2010' and '..._pub-xu2020'), their
+    publication stays in the label ('Evolexpansion (hill2010)'); if still not unique, the raw
+    IDs are used."""
+    labels = list(labels)
+    raw = [str(l[-1] if isinstance(l, tuple) else l) for l in labels]
+    out = [_clean_map_label(l) for l in labels]
+    counts = pd.Series(out).value_counts()
+    out = [(_key_value_label(r, drop=()) or r) if counts[o] > 1 else o for r, o in zip(raw, out)]
+    return out if len(set(out)) == len(out) else raw
 
 
 def _wrap_label(label):
@@ -433,10 +610,12 @@ def _format_p(p):
 _LABEL_LINESPACING = 1.4
 
 
-def _suptitle(fig, title):
-    """Figure title with some distance to the panel titles below (constrained layout reserves
-    the space of the trailing empty line)."""
-    fig.suptitle(f"{title}\n", linespacing=0.9)
+def _suptitle(fig, title, fontsize=None):
+    """Figure title, left-aligned at the shared title size, with some distance to the panel
+    titles below (constrained layout reserves the space of the trailing empty line)."""
+    fs = _layout.base_fontsize(fontsize)
+    fig.suptitle(f"{title}\n", linespacing=0.9, x=0.01, ha="left",
+                 fontsize=fs * _layout.TITLE_SCALE)
 
 
 def _correlation_panels(n, fig, ax, figsize, ncols, sharey, box_aspect=1, multiline=False):
@@ -474,24 +653,26 @@ def _correlation_panels(n, fig, ax, figsize, ncols, sharey, box_aspect=1, multil
     return fig, axes, ncols
 
 
-def _panels_legend(fig, axes, n, own_grid, **kwargs):
-    """Legend of the last used panel, always on the right: outside the figure for an own grid
-    (so it doesn't widen a grid column), next to the last panel for axes passed by the caller."""
+def _panels_legend(fig, axes, n, ncols, own_grid, title, fontsize, handler_map=None):
+    """Legend of the panels (handles of the last used panel) in the shared layout
+    (core.plot_layout): one titled section right of the panel grid, top-aligned with its
+    first row (next to the last panel for axes passed by the caller)."""
     handles, labels = axes[n - 1].get_legend_handles_labels()
     if not handles:
-        return
-    # borderpad: padding inside the (invisible) legend frame = distance to the panels, in font
-    # sizes (matplotlib default 0.4; borderaxespad would pull an "outside" legend inwards)
-    kw = dict(frameon=False, fontsize=8, handlelength=1.5, borderpad=1.6)
-    kw.update(kwargs)
-    if own_grid:
+        return None
+    anchor = axes[min(n, ncols) - 1] if own_grid and ncols else axes[n - 1]
+    _, leg = _layout.side_legend(anchor, [(title, list(zip(handles, labels)), False)], fontsize,
+                                 handler_map=handler_map)
+    if own_grid and leg is not None:
+        # own figure: wider by the legend, so that the (constrained) layout keeps the panel
+        # size instead of shrinking the panels to make room for it
         try:
-            fig.legend(handles, labels, loc="outside right center", **kw)
-        except ValueError:  # matplotlib < 3.7: no "outside" placement -> at the right edge
-            fig.legend(handles, labels, loc="center left", bbox_to_anchor=(1.0, 0.5),
-                       bbox_transform=fig.transFigure, **kw)
-        return
-    axes[n - 1].legend(handles, labels, loc="center left", bbox_to_anchor=(1.0, 0.5), **kw)
+            renderer = fig.canvas.get_renderer()
+            fig.set_figwidth(fig.get_figwidth() + leg.get_window_extent(renderer).width / fig.dpi
+                             + 0.3)
+        except Exception:   # no renderer (unusual backends): the layout makes room instead
+            pass
+    return leg
 
 
 def _plot_correlation(x_vals, y_vals, x_labels, y_label, r_values, stat_label,
@@ -511,6 +692,7 @@ def _plot_correlation(x_vals, y_vals, x_labels, y_label, r_values, stat_label,
     line_kws = dict(color="black", lw=1.2)
     line_kws.update(kwargs.pop("line_kws", {}))
     sharey, box_aspect = kwargs.pop("sharey", True), kwargs.pop("box_aspect", 1)
+    fontsize = _layout.base_fontsize(kwargs.pop("fontsize", None))
     _check_corr_plot_kwargs(kwargs, "scatter")
 
     x_vals = np.atleast_2d(np.asarray(x_vals, dtype=float))
@@ -545,22 +727,22 @@ def _plot_correlation(x_vals, y_vals, x_labels, y_label, r_values, stat_label,
         # annotation in the corner the regression line leaves free
         right = r_values[i] < 0
         a.text(0.97 if right else 0.03, 0.97, txt, transform=a.transAxes, va="top",
-               ha="right" if right else "left", fontsize=9,
+               ha="right" if right else "left", fontsize=fontsize * _layout.ENTRY_SCALE,
                bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="none", alpha=0.8))
         # "MOR (Kantonen2020, n = 204)" -> two lines: compact panels would let labels collide
         a.set_xlabel(x_axis_label or _wrap_label(x_labels[i]),
                      linespacing=_LABEL_LINESPACING)
         if n > 1 and x_axis_label:  # "MOR (Kantonen2020, n = 204)" -> two lines, as the x labels
-            a.set_title(_wrap_label(x_labels[i]), fontsize=10,
+            a.set_title(_wrap_label(x_labels[i]), fontsize=fontsize, loc="left",
                         linespacing=_LABEL_LINESPACING)
         if i % (len(axes) if ax is not None else (ncols or 1)) == 0 or ax is not None:
             a.set_ylabel(y_axis_label or y_label)
         a.spines[["top", "right"]].set_visible(False)
+        _layout.style_axes(a, fontsize)
     if groups is not None:  # outside the data area: points fill all of it
-        _panels_legend(fig, axes, n, ax is None, handletextpad=0.2, markerscale=1.3,
-                       handlelength=None)
+        _panels_legend(fig, axes, n, ncols, ax is None, "Parcels", fontsize)
     if title:
-        _suptitle(fig, title)
+        _suptitle(fig, title, fontsize)
     return fig, axes[:n]
 
 
@@ -614,6 +796,7 @@ def _plot_correlation_lines(x_vals, y_vals, r_values, x_labels, stat_label, grou
     scatter_kws.update(kwargs.pop("scatter_kws", {}))
     palette = kwargs.pop("palette", None)
     sharey, box_aspect = kwargs.pop("sharey", True), kwargs.pop("box_aspect", 1)
+    fontsize = _layout.base_fontsize(kwargs.pop("fontsize", None))
     _check_corr_plot_kwargs(kwargs, "lines")
 
     x_vals = np.asarray(x_vals, dtype=float)
@@ -665,7 +848,7 @@ def _plot_correlation_lines(x_vals, y_vals, r_values, x_labels, stat_label, grou
                 b0 = 0.0 if standardized else float(np.mean(icepts))
                 xs = np.array([min(x_lo), max(x_hi)])
                 if by_row:
-                    lab, kws = ("mean" if i == n - 1 else None), mean_kws
+                    lab, kws = ("Mean" if i == n - 1 else None), mean_kws
                 else:
                     lab = None if g is None else f"{g} (n = {len(slopes)})"
                     kws = dict(mean_kws, color=colors[g])
@@ -674,18 +857,20 @@ def _plot_correlation_lines(x_vals, y_vals, r_values, x_labels, stat_label, grou
             txt.append(f"{name}{stat_label} = {_fisher_mean(r_values[i, sel]):.2f}")
         right = _fisher_mean(r_values[i]) < 0
         a.text(0.97 if right else 0.03, 0.97, "\n".join(txt), transform=a.transAxes, va="top",
-               ha="right" if right else "left", fontsize=9,
+               ha="right" if right else "left", fontsize=fontsize * _layout.ENTRY_SCALE,
                bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="none", alpha=0.8))
         a.set_xlabel(x_axis_label or _wrap_label(x_labels[i]),
                      linespacing=_LABEL_LINESPACING)
         if n > 1 and x_axis_label:  # "MOR (Kantonen2020, n = 204)" -> two lines, as the x labels
-            a.set_title(_wrap_label(x_labels[i]), fontsize=10,
+            a.set_title(_wrap_label(x_labels[i]), fontsize=fontsize, loc="left",
                         linespacing=_LABEL_LINESPACING)
         if i % (len(axes) if ax is not None else (ncols or 1)) == 0 or ax is not None:
             a.set_ylabel(y_axis_label or "Y")
         a.spines[["top", "right"]].set_visible(False)
+        _layout.style_axes(a, fontsize)
     if by_row or (labels != [None] and mean_line):
-        _panels_legend(fig, axes, n, ax is None)
+        _panels_legend(fig, axes, n, ncols, ax is None, "Y maps" if by_row else "Group means",
+                       fontsize)
     if title:
-        _suptitle(fig, title)
+        _suptitle(fig, title, fontsize)
     return fig, axes[:n]

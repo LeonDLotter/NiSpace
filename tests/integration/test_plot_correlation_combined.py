@@ -20,8 +20,9 @@ def test_combined_parcellation_coloured_by_compartment(rng):
                   parcellation="Schaefer100+TianS1", verbose=False).fit()
     nsp.colocalize("spearman")
     fig, axes = nsp.plot(kind="correlation", show=False)
-    (legend,) = fig.legends  # right of the figure
-    labels = [t.get_text() for t in legend.get_texts()]
-    assert sorted(labels) == ["Cortex", "Subcortex"]
+    from nispace.core.plot_layout import legend_texts
+    assert not fig.legends            # shared legend (core.plot_layout), right of the panel
+    texts = legend_texts(axes[0])
+    assert texts[0] == "Parcels" and sorted(texts[1:]) == ["Cortex", "Subcortex"]
     n_sc = len(np.asarray(axes[0].collections[1].get_offsets()))
     assert n_sc == 16

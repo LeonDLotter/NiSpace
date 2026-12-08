@@ -36,8 +36,9 @@ from .core.permute import (_get_null_maps, _get_exact_p_values, _get_correct_mc_
 from .core.nullmaps import NullMaps, _NULLMAPS_WARN_BYTES
 from .core.group_nulls import (_hash_arrays, _between_steps_hash, _FreedmanLane,
                                generate_group_nulls)
-from .core.plot import (_plot_categorical, _plot_correlation, _plot_correlation_lines,
-                        _clean_map_label, _set_size_labels, _LINE_LABEL_MAX_MAPS)
+from .core.plot import (_plot_categorical, _plot_correlation, _plot_correlation_lines, _plot_heatmap,
+                        _clean_map_labels, _set_size_labels, _LINE_LABEL_MAX_MAPS,
+                        _HEATMAP_PLOT_KEYS, _NULL_STYLES, _PLANNED_PLOT_KINDS)
 from .core.constants import _COLOC_METHODS, _SPACE_DEFAULT_VOL, _COLOC_METHODS_UNIVARIATE
 from .datasets import fetch_parcellation, _check_parcellation
 from .nulls import get_distance_matrix, _SPIN_METHODS, _DISTMAT_FREE_METHODS, _parse_null_method, _null_method_options
@@ -5264,6 +5265,253 @@ class NiSpace:
         return _z_regression_label(zr["regress_x"], zr["regress_y"] or zr["y_cleaned"],
                                    zr["zy_matched"], zr["z_names"])
 
+    def _auto_plot_kind(self, method, stats, X_reduction, Y_transform, xsea, Y_maps, X_maps,
+                        values, plot_nulls, permute_what, maps_method, colocalizations_dict,
+                        nulls_dict, p_dict, pc_dict, plot_kwargs, nullplot_kwargs):
+        """plot(kind="auto"): {stat: (kind, reason)}, or None if there is nothing to decide on.
+
+        Heatmap for several X maps x several distinct Y maps whose p-values (if any) are per
+        cell; categorical plot otherwise: one Y or one X map (or one value per Y map, e.g. R²),
+        Y rows from a transform (e.g. one map per subject), p-values pooled across Y maps (the
+        categorical plot shows the null of the Y mean they were tested against), matched pairs,
+        or options that only the categorical plot has."""
+        reason = None
+        if any(d is not None for d in (colocalizations_dict, nulls_dict, p_dict, pc_dict)):
+            reason = "results passed in"
+        elif values == "p":
+            reason = "values='p'"
+        elif plot_nulls is not True or nullplot_kwargs:
+            reason = (f"plot_nulls={plot_nulls!r}" if plot_nulls is not True
+                      else "null-distribution options set")
+        elif plot_kwargs and set(plot_kwargs) - _HEATMAP_PLOT_KEYS:
+            reason = "plot_kwargs of the categorical plot"
+        self._check_fit()
+        method, X_reduction, Y_transform, xsea, perm = self._get_last(
+            method=method, X_reduction=X_reduction, Y_transform=Y_transform, xsea=xsea,
+            perm=permute_what)
+        if method is None:
+            return None
+        try:
+            with _quiet():
+                colocs = self.get_colocalizations(method=method, stats=stats,
+                                                  X_reduction=X_reduction,
+                                                  Y_transform=Y_transform, xsea=xsea,
+                                                  force_dict=True)
+        except Exception:
+            return None                     # the categorical route raises its usual error
+        if reason is None and isinstance(perm, str) and perm.lower() == "pairs":
+            reason = "matched pairs"
+        pooled = None
+
+        out = {}
+        for stat, df in colocs.items():
+            if reason is not None:
+                out[stat] = ("categorical", reason)
+                continue
+            n_y = df.shape[0] if Y_maps is None else len(_match_maps(df.index, Y_maps))
+            n_x = df.shape[1] if X_maps is None else len(_match_maps(df.columns, X_maps))
+            if n_y <= 1:
+                out[stat] = ("categorical", "one Y map")
+            elif n_x <= 1:
+                out[stat] = ("categorical", "one value per Y map" if df.shape[1] == 1
+                             else "one X map")
+            elif Y_transform:
+                out[stat] = ("categorical", f"{n_y} Y rows from the transform "
+                             f"'{Y_transform}'")
+            else:
+                if pooled is None:
+                    pooled = bool(perm) and bool(self._resolve_pooled_p(
+                        None, method, perm, xsea, X_reduction, Y_transform,
+                        maps_method=maps_method))
+                if pooled:
+                    out[stat] = ("categorical", "p-values pooled across Y maps: one null of "
+                                 "the Y mean per X map")
+                else:
+                    out[stat] = ("heatmap", f"{n_x} X x {n_y} Y maps, "
+                                 + ("p-values per cell" if perm else "no permutation"))
+        return out or None
+
+    def _heatmap_z(self, get_kwargs, permute_what):
+        """Null-normalized colocalizations for the heatmap sizes: the stored ones, else computed
+        with normalize_colocalizations() (same formula). None without a null distribution."""
+        kw = dict(get_kwargs, force_dict=True, perm=permute_what)
+        try:
+            with _quiet():
+                return self.get_normalized_colocalizations(**kw)
+        except _NoNullDistributionError:
+            return None
+        except KeyError:
+            pass
+        try:
+            with _quiet():
+                self.normalize_colocalizations(
+                    coloc_method=kw["method"],
+                    z_method=self._last_settings.get("z_method", "robust"))
+                return self.get_normalized_colocalizations(**kw)
+        except (_NoNullDistributionError, KeyError, ValueError):
+            return None
+
+    def _plot_heatmap(self, method, stats, X_reduction, Y_transform, xsea, Y_maps, X_maps,
+                      values, mc_method, annot_p, permute_what, maps_method, title, sort_by,
+                      n_categories, colocalizations_dict, p_dict, pc_dict, fig, ax, figsize,
+                      show, plot_kwargs):
+        """plot(kind="heatmap"): X maps x Y maps, one figure per statistic."""
+        plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
+        if values not in ("coloc", "z"):
+            lgr.critical_raise(f"plot(kind='heatmap') shows values='coloc' or 'z', got "
+                               f"{values!r}; significance is shown by ☆/★ in the cells.",
+                               ValueError)
+        if fig is not None and ax is None:
+            lgr.critical_raise("Pass ax= (with or without fig=) to draw the heatmap into an "
+                               "existing figure.", ValueError)
+        self._check_fit()
+        method, X_reduction, Y_transform, xsea, permute_what = self._get_last(
+            method=method, X_reduction=X_reduction, Y_transform=Y_transform, xsea=xsea,
+            perm=permute_what)
+        if colocalizations_dict is None and method is None:
+            lgr.critical_raise("Provide either a method name or a colocalization result!",
+                               ValueError)
+        internal = colocalizations_dict is None
+        if internal and permute_what:
+            permute_what = self._resolve_permute_what(
+                permute_what, method, xsea, X_reduction, Y_transform,
+                self._resolve_pooled_p(None, method, permute_what, xsea, X_reduction,
+                                       Y_transform, maps_method=maps_method))
+        get_kwargs = dict(method=method, stats=stats, X_reduction=X_reduction,
+                          Y_transform=Y_transform, xsea=xsea, maps_method=maps_method)
+        rho_is_z = internal and (
+            bool(xsea) or self._coloc_kwargs_by_method.get(method, {}).get("r_to_z", True))
+        set_sizes = (_set_size_labels(self._X)
+                     if xsea and internal and not X_reduction else None)
+
+        # results: colocalizations, Z against the nulls, p-values. Pooled p-values (several Y
+        # rows, pooled_p="mean"/"median") test each X map: the stored null is that of the Y
+        # mean, so there is no null per cell -> no |Z| sizes; the X labels carry the pooled
+        # significance instead.
+        z_dict = None
+        pooled = False
+        if internal:
+            self._check_colocalize(method=method, stats=stats, xdimred=X_reduction,
+                                   ytrans=Y_transform, xsea=xsea)
+            if permute_what:
+                pooled = bool(self._resolve_pooled_p(None, method, permute_what, xsea,
+                                                     X_reduction, Y_transform,
+                                                     maps_method=maps_method))
+            with _quiet():
+                colocalizations_dict = self.get_colocalizations(**get_kwargs, force_dict=True)
+            if permute_what and not pooled:
+                z_dict = self._heatmap_z(get_kwargs, permute_what)
+        elif not isinstance(colocalizations_dict, dict):
+            lgr.critical_raise("Provide colocalizations as dict as returned by "
+                               "NiSpace.get_colocalizations(force_dict=True)!", TypeError)
+        if values == "z":
+            if z_dict is None:
+                lgr.critical_raise(
+                    "values='z' needs one null distribution per cell: permute() with map or "
+                    "group nulls and pooled_p=False (PaSTA has none)." if not pooled else
+                    "values='z' needs one null distribution per cell, but the p-values were "
+                    "pooled across Y maps. Run permute(..., pooled_p=False).", ValueError)
+            colocalizations_dict = {s: z_dict[s] for s in colocalizations_dict if s in z_dict}
+
+        _mc = mc_method or self._last_settings.get("mc_method")
+        _mc_label = _get_correct_mc_method(_mc) if _mc else None     # e.g. "fdr_bh"
+        if _mc:
+            _mc = _mc_label.replace("_", "").replace("-", "")
+        if internal and annot_p is not False and permute_what:
+            for name, mc in (("p", None), ("pc", _mc)):
+                if (p_dict if name == "p" else pc_dict) is not None or (name == "pc" and not mc):
+                    continue
+                try:
+                    with _quiet():
+                        got = self.get_p_values(**get_kwargs, permute_what=permute_what,
+                                                mc_method=mc, force_dict=True)
+                except Exception:
+                    got = None
+                if name == "p":
+                    p_dict = got or None
+                else:
+                    pc_dict = got or None
+
+        # Y / X selection (all tables alike)
+        ref = next(iter(colocalizations_dict.values()))
+        keep_y = None if Y_maps is None else _match_maps(ref.index, Y_maps)
+        keep_x = None if X_maps is None else _match_maps(ref.columns, X_maps)
+        if keep_y is not None and not keep_y:
+            lgr.critical_raise(f"No Y maps matching {Y_maps!r} found.", ValueError)
+        if keep_x is not None and not keep_x:
+            lgr.critical_raise(f"No X maps matching {X_maps!r} found.", ValueError)
+
+        def _sel(df, rows=True):
+            if keep_y is not None and rows and df.shape[0] == ref.shape[0]:
+                df = df.iloc[keep_y]
+            if keep_x is not None:
+                df = df.iloc[:, keep_x]
+            return df
+
+        out = {}
+        for stat in [s for s in colocalizations_dict if s != "intercept"]:
+            colocs = _sel(colocalizations_dict[stat])
+            p_df = _sel(p_dict[stat]) if p_dict and stat in p_dict else None
+            pc_df = _sel(pc_dict[stat]) if pc_dict and stat in pc_dict else None
+            z_df = _sel(z_dict[stat]) if (z_dict and stat in z_dict and values == "coloc") \
+                else None
+
+            # X order (sort_by) and number (n_categories), as in the categorical plot
+            order = np.arange(colocs.shape[1])
+            if sort_by is not None:
+                src = {"coloc": colocs, "abs_coloc": colocs.abs(), "z": z_df,
+                       "abs_z": None if z_df is None else z_df.abs(), "p": p_df}
+                if sort_by not in src:
+                    lgr.critical_raise(f"sort_by must be one of {sorted(src)}, got "
+                                       f"{sort_by!r}.", ValueError)
+                if src[sort_by] is None:
+                    lgr.critical_raise(f"sort_by={sort_by!r} needs "
+                                       f"{'p-values' if sort_by == 'p' else 'null distributions'}.",
+                                       ValueError)
+                key = np.asarray(src[sort_by].mean(axis=0), float)
+                order = np.argsort(key if sort_by == "p" else -key, kind="stable")
+            if n_categories is not None and colocs.shape[1] > n_categories:
+                if sort_by is None:
+                    lgr.warning(f"Plot skipped: {colocs.shape[1]} X maps exceed n_categories="
+                                f"{n_categories}. To show the top {n_categories}, add "
+                                "sort_by='abs_z'. To show all, pass n_categories=None.")
+                    continue
+                order = order[:n_categories]
+                lgr.info(f"Showing top {n_categories} of {colocs.shape[1]} X maps (sorted by "
+                         f"'{sort_by}').")
+            if not np.array_equal(order, np.arange(colocs.shape[1])):
+                colocs = colocs.iloc[:, order]
+                p_df = None if p_df is None else p_df.iloc[:, order]
+                pc_df = None if pc_df is None else pc_df.iloc[:, order]
+                z_df = None if z_df is None else z_df.iloc[:, order]
+
+            if title == "auto":
+                _title = f"{nice_stats_labels(method)} colocalization"
+                if Y_transform:
+                    _title += f"\nafter {nice_stats_labels(Y_transform.replace('(a,b)', ''))} transform"
+                _z_line = self._z_title_line(method) if internal else None
+                if _z_line:
+                    _title += f"\n{_z_line}"
+                if permute_what:
+                    _title += f"\n(permutation of {nice_stats_labels(permute_what)})"
+            else:
+                _title = title
+            lgr.info(f"Creating heatmap for method {method}, colocalization stat {stat}.")
+            if z_df is None and values == "coloc" and p_df is not None \
+                    and p_df.shape[0] == colocs.shape[0]:
+                lgr.info("No null distribution (e.g. PaSTA): cell size shows the significance "
+                         "tier instead of |Z|.")
+            out[stat] = _plot_heatmap(
+                colocs, stat, method, p_df=p_df, pc_df=pc_df, z_df=z_df,
+                values=values, mc_method=_mc_label, annot_p=annot_p, title=_title, ax=ax,
+                figsize=figsize, kwargs=plot_kwargs, rho_is_z=rho_is_z, set_sizes=set_sizes,
+                xsea=bool(xsea))
+            if show:
+                plt.show()
+        if not out:
+            return None
+        return out[next(iter(out))] if len(out) == 1 else out
+
     def _plot_correlation(self, method, X_reduction, Y_transform, Y_maps, X_maps, permute_what,
                           mc_method, annot_p, title, fig, ax, figsize, show, plot_kwargs,
                           maps_method=None):
@@ -5402,7 +5650,7 @@ class NiSpace:
                                        Y_transform, maps_method=maps_method))
             _wanted = [(None, _p_label())]
             if mc:
-                _mc_lab = mc_method or _get_correct_mc_method(mc).replace("_", "").replace("-", "")
+                _mc_lab = mc_method or _get_correct_mc_method(mc)   # label form, e.g. "fdr_bh"
                 _wanted.append((_get_correct_mc_method(mc).replace("_", "").replace("-", ""),
                                 _p_label(_mc_lab)))
             for _mc, _lab in _wanted:
@@ -5448,7 +5696,7 @@ class NiSpace:
         if Y_transform:
             y_name = nice_stats_labels(Y_transform.split("(")[0])
         y_axis_label = f"{y_name}" + (f" ({y_what})" if y_what else "")
-        x_labels = [_clean_map_label(i) for i in X_sel.index]
+        x_labels = _clean_map_labels(X_sel.index)
         if title == "auto":
             title = None if len(x_pos) == 1 else f"{nice_stats_labels(method)} colocalization"
             _z_line = self._z_title_line(method)
@@ -5476,7 +5724,14 @@ class NiSpace:
                                else "groups")
             row_labels = None
             if line_labels == "maps":
-                row_labels = [str(i[-1] if isinstance(i, tuple) else i) for i in Y.index[y_pos]]
+                # readable labels as in the heatmap ("dx-mdd_age-adult_..." -> "MDD (adult)");
+                # a palette dict keyed by the original labels still applies
+                raw = [str(i[-1] if isinstance(i, tuple) else i) for i in Y.index[y_pos]]
+                row_labels = _clean_map_labels(raw)
+                if isinstance(plot_kwargs.get("palette"), dict):
+                    pal = plot_kwargs["palette"]
+                    plot_kwargs["palette"] = {**{c: pal[r] for r, c in zip(raw, row_labels)
+                                                 if r in pal}, **pal}
                 y_groups = None
             stored = getattr(self, "_groups", None)
             if row_labels is not None:
@@ -5525,7 +5780,7 @@ class NiSpace:
             plt.show()
         return fig_axes
 
-    def plot(self, kind="categorical",
+    def plot(self, kind="auto",
              method=None, stats=None,
              X_reduction=None, Y_transform=None,
              xsea=None,
@@ -5547,13 +5802,41 @@ class NiSpace:
         ``kind="correlation"``, as parcel-wise scatter plots of one Y row against X maps
         (or one regression line per Y row for several rows).
 
-        ``"brain"`` and ``"nullhist"`` are planned but not yet built (passing them raises
-        ``NotImplementedError``). For brain-map visualization, use :meth:`plot_brain`.
+        ``"polar"``, ``"nullhist"`` and ``"annotated"`` are planned for NiSpace 0.2.0
+        (`#95 <https://github.com/LeonDLotter/NiSpace/issues/95>`_; passing them raises
+        ``NotImplementedError``). Brain maps are plotted with :meth:`plot_brain`.
 
         Parameters
         ----------
-        kind : {"categorical", "correlation"}, default "categorical"
+        kind : {"auto", "categorical", "heatmap", "correlation"}, default "auto"
+            ``"auto"`` chooses per statistic and logs the choice: ``"heatmap"`` for several X
+            maps x several distinct Y maps whose p-values, if any, are per cell
+            (:meth:`permute` with ``pooled_p=False``, or no permutation); ``"categorical"``
+            otherwise, i.e. for one Y map or one X map (or one value per Y map, e.g. R²), Y
+            rows from a :meth:`transform_y` formula (e.g. one map per subject), p-values
+            pooled across Y maps (the default for several Y maps: the categorical plot shows
+            the null of the Y mean that was tested), matched pairs (``permute_what="pairs"``),
+            results passed in as ``*_dict``, ``values="p"``, null-distribution options
+            (``plot_nulls=False``, ``nullplot_kwargs``), or ``plot_kwargs`` keys that only the
+            categorical plot accepts. Never chooses ``"correlation"``.
             ``"categorical"``: one point/bar per X map (all stats of ``method``).
+            ``"heatmap"``: X maps on rows, Y maps on columns, one figure per statistic (see
+            :func:`nispace.plotting.heatmap`). Colour = the colocalization (``"rho"`` shown as
+            the correlation, i.e. back-transformed with tanh when stored Fisher-z) or, with
+            ``values="z"``, the null-normalized Z. With one null distribution per cell
+            (:meth:`permute` with ``pooled_p=False``), the marker size is ``abs(Z)`` of the
+            cell against its own null and ☆/★ mark uncorrected/corrected ``p < 0.05``, as in
+            the categorical plot. Pooled p-values (``pooled_p="mean"``, the default for
+            several Y maps) test each X map against the null of the Y mean: then the cells
+            show only the colour and the X labels carry ☆/★. Without a null distribution
+            (PaSTA) the size shows the significance tier. ``plot_kwargs`` options:
+            ``encoding`` ("auto", "z", "tiers", None), ``transpose`` (Y maps on rows),
+            ``cmap``, ``vmin``, ``vmax``, ``center``, ``cell`` (inches per cell),
+            ``colorbar_label``, ``mask``, ``xlabel_rotation``, ``fontsize``,
+            ``colorbar_kwargs``, ``symbol_kwargs``, ``group_kwargs``. ``plot_nulls`` and
+            ``nullplot_kwargs`` (null distributions per X map) apply only to
+            ``"categorical"`` and raise ``TypeError`` here; ``values="p"`` raises
+            ``ValueError``.
             ``"correlation"``: scatter of the parcel values of one Y row (select with
             ``Y_maps`` if there are several) against each selected X map, one panel per X map,
             with a regression line and the correlation (computed from the plotted data) plus
@@ -5565,8 +5848,8 @@ class NiSpace:
             regressed by :meth:`clean_y`) or "semi-partial" (one side). Combined
             cortex+subcortex parcellations colour points by compartment. The parameters of
             the categorical plot (``stats``, ``xsea``, ``values``, ``plot_nulls``,
-            ``sort_by``, ``n_categories``, the ``*_dict`` inputs, ``nullplot_kwargs``) have
-            no effect here; setting one logs a warning.
+            ``sort_by``, ``n_categories``, the ``*_dict`` inputs, ``nullplot_kwargs``) do
+            not apply here; setting one raises ``TypeError``.
 
             Selecting several Y rows (``Y_maps="all"`` or a list) draws one regression line
             per row instead, with a mean line and the mean correlation (Fisher-z averaged) in
@@ -5590,7 +5873,8 @@ class NiSpace:
             what is shown), ``color_by`` (``"compartment"`` or None; one Y row), ``max_panels``
             (default 12), ``ncols``, ``line`` (default True; one Y row), ``scatter_kws``,
             ``line_kws``, ``sharey``, ``box_aspect`` (height/width of each panel's plot box;
-            default 1, i.e. square; None: free). Several Y rows only: ``line_labels`` (``"auto"``;
+            default 1, i.e. square; None: free), ``fontsize`` (base font size; title, labels
+            and legend as in the categorical plot and heatmap). Several Y rows only: ``line_labels`` (``"auto"``;
             ``"maps"``: one colour and legend entry per row; ``"groups"``), ``groups`` (labels
             per selected or per Y row; default: the :meth:`transform_y` groups if they
             match), ``points``
@@ -5621,11 +5905,26 @@ class NiSpace:
             Special values ``"uncorrected"``/``"none"``/``"false"`` force
             uncorrected p-values. Defaults to the last correction used in
             :meth:`correct_p`.
-        plot_nulls : bool, default True
-            Overlay the null permutation distribution. Requires
-            ``permute_what`` to be resolvable (i.e. :meth:`permute` to have
-            been run); otherwise disabled with a warning. Always disabled when
-            ``values="p"``.
+        plot_nulls : bool or {"lines", "bands", "violins"}, default True
+            Overlay the null permutation distribution (categorical plot), in one of three
+            styles:
+
+            - ``"lines"``: each null value as a thin line across its X map's row, drawn
+              without smoothing, so bimodal or skewed nulls stay visible. Values are binned
+              on a fixed grid (1000 bins over the null range); a bin with n values draws one
+              line as dark as n overlapping lines, so there are never more lines than
+              permutations, and few permutations show as few separate lines.
+            - ``"bands"``: percentile bands (1/99, 5/95, 25/75) and the median, joined
+              across the X maps.
+            - ``"violins"``: violin outlines.
+
+            ``True`` uses ``"lines"`` with several X maps and ``"violins"`` with one;
+            ``False`` draws no null. With several Y maps, the null shown is that of the Y
+            mean (as the mean marker and pooled p-values). Fine-tune a style with
+            ``nullplot_kwargs`` (e.g. ``{"lines": {"color": "C0"}}``; see
+            :func:`nispace.plotting.nullplot`). Requires ``permute_what`` to be resolvable
+            (i.e. :meth:`permute` to have been run); otherwise disabled with a warning.
+            Always disabled when ``values="p"``. Other values raise ``ValueError``.
         annot_p : bool or str, default True
             Annotate significance. Also accepts a mode string forwarded to
             ``plotting.print_significance`` (e.g. ``"text"``). Disabled (with a
@@ -5672,7 +5971,14 @@ class NiSpace:
             Call ``plt.show()`` after each statistic's plot.
         plot_kwargs, nullplot_kwargs : dict, optional
             Extra keyword arguments forwarded to :func:`nispace.plotting.catplot`
-            and :func:`nispace.plotting.nullplot` respectively.
+            and :func:`nispace.plotting.nullplot` respectively; option dicts update single
+            keys of the defaults. The categorical plot shares its layout with the heatmap:
+            colorbar right of the axes, then a legend with the sections "Observed", "Null
+            distribution" and "Significance"; left-aligned title. Of the legend options, only
+            ``{"legend": {"plot": False}}`` (no colorbar and legend; in ``nullplot_kwargs``: no
+            null section) and ``{"legend": {"kwargs": {"title": ...}}}`` (colorbar label; null
+            section title) apply; others raise ``TypeError``. ``plot_kwargs={"fontsize": ...}``
+            sets the base font size (default: the matplotlib font size).
         verbose : bool, optional
             Print progress messages. Defaults to the value set at init.
 
@@ -5683,18 +5989,64 @@ class NiSpace:
             statistic was plotted, otherwise a dict keyed by stat name.
         """
         verbose = set_log(lgr, self._verbose if verbose is None else verbose)
+
+        # plot_nulls: on/off or the style of the null distribution (categorical plot)
+        if not (isinstance(plot_nulls, (bool, np.bool_)) or plot_nulls in _NULL_STYLES):
+            lgr.critical_raise(
+                f"Unknown plot_nulls={plot_nulls!r}; use True (default style), False (no null) "
+                f"or one of {list(_NULL_STYLES)}.", ValueError)
+        # kind: planned kinds, brain maps, unknown kinds -> error before any work
+        _kinds = "'auto', 'categorical', 'heatmap' or 'correlation'"
+        if kind in _PLANNED_PLOT_KINDS:
+            lgr.critical_raise(
+                f"plot(kind='{kind}') is planned for NiSpace 0.2.0 "
+                f"(https://github.com/LeonDLotter/NiSpace/issues/95). Available now: {_kinds}.",
+                NotImplementedError)
+        if kind == "brain":
+            lgr.critical_raise(
+                "plot() shows colocalization results; brain maps are plotted with "
+                "NiSpace.plot_brain() (or nispace.plotting.brainplot). "
+                f"Kinds of plot(): {_kinds}.", NotImplementedError)
+        if kind not in {"auto", "categorical", "heatmap", "correlation"}:
+            lgr.critical_raise(f"Unknown kind {kind!r}; use {_kinds}.", ValueError)
+
+        if kind == "auto":
+            args = dict(method=method, stats=stats, X_reduction=X_reduction,
+                        Y_transform=Y_transform, xsea=xsea, Y_maps=Y_maps, X_maps=X_maps,
+                        values=values, mc_method=mc_method, plot_nulls=plot_nulls,
+                        annot_p=annot_p, permute_what=permute_what, maps_method=maps_method,
+                        title=title, sort_by=sort_by, n_categories=n_categories,
+                        colocalizations_dict=colocalizations_dict, nulls_dict=nulls_dict,
+                        p_dict=p_dict, pc_dict=pc_dict, fig=fig, ax=ax, figsize=figsize,
+                        show=show, plot_kwargs=plot_kwargs, nullplot_kwargs=nullplot_kwargs,
+                        verbose=verbose)
+            choice = self._auto_plot_kind(**{k: args[k] for k in (
+                "method", "stats", "X_reduction", "Y_transform", "xsea", "Y_maps", "X_maps",
+                "values", "plot_nulls", "permute_what", "maps_method", "colocalizations_dict",
+                "nulls_dict", "p_dict", "pc_dict", "plot_kwargs", "nullplot_kwargs")})
+            if choice is None:        # nothing to decide on (e.g. not colocalized yet)
+                return self.plot(kind="categorical", **args)
+            groups = {}
+            for stat, (k, reason) in choice.items():
+                lgr.info(f"plot(kind='auto'): kind='{k}'"
+                         + (f" for '{stat}'" if len(choice) > 1 else "") + f" ({reason}).")
+                groups.setdefault(k, []).append(stat)
+            if len(groups) == 1:
+                return self.plot(kind=next(iter(groups)), **args)
+            out = {}
+            for stat, (k, _) in choice.items():          # mixed kinds: one stat at a time
+                res = self.plot(kind=k, **(args | dict(stats=[stat])))
+                if res is not None:
+                    out[stat] = res
+            if not out:
+                return None
+            return out[next(iter(out))] if len(out) == 1 else out
+
         lgr.info("*** NiSpace.plot() - Plot colocalization results. ***")
 
-        if kind in {"brain", "nullhist"}:
-            lgr.critical_raise(
-                f"plot(kind='{kind}') is planned but not yet implemented. "
-                "Use kind='categorical' or kind='correlation'. For brain-map "
-                "visualization, use plot_brain() instead.",
-                NotImplementedError
-            )
         if kind == "correlation":
             # parameters of the categorical plot (results table per X map: values, sorting,
-            # null distributions, sets, results passed in) -- no effect here, so say so
+            # null distributions, sets, results passed in) -> error (not ignored)
             _categorical_only = dict(
                 stats=(stats, None), xsea=(xsea, None), values=(values, "coloc"),
                 plot_nulls=(plot_nulls, True), sort_by=(sort_by, None),
@@ -5702,21 +6054,37 @@ class NiSpace:
                 nulls_dict=(nulls_dict, None), p_dict=(p_dict, None), pc_dict=(pc_dict, None),
                 nullplot_kwargs=(nullplot_kwargs or None, None),
             )
-            _ignored = [k for k, (v, d) in _categorical_only.items()
-                        if ((v is not None) if d is None else (v != d))]
-            if _ignored:
-                lgr.warning(f"plot(kind='correlation'): {', '.join(repr(k) for k in _ignored)} "
-                            "only apply to kind='categorical' and have no effect here.")
+            _bad = [k for k, (v, d) in _categorical_only.items()
+                    if ((v is not None) if d is None else (v != d))]
+            if _bad:
+                lgr.critical_raise(
+                    f"plot(kind='correlation'): {', '.join(repr(k) for k in _bad)} are options "
+                    "of the results plots (kind='categorical'/'heatmap'); the correlation plot "
+                    "shows the parcel values of the selected maps.", TypeError)
             return self._plot_correlation(
                 method=method, X_reduction=X_reduction, Y_transform=Y_transform,
                 Y_maps=Y_maps, X_maps=X_maps,
                 permute_what=permute_what, mc_method=mc_method, annot_p=annot_p, title=title,
                 fig=fig, ax=ax, figsize=figsize, show=show, plot_kwargs=plot_kwargs,
                 maps_method=maps_method)
-        if kind != "categorical":
-            lgr.critical_raise(f"Unknown kind '{kind}'; use 'categorical' or 'correlation'.",
-                               ValueError)
-
+        if kind == "heatmap":
+            # options of the categorical plot that have no meaning here -> error (not ignored)
+            _categorical_only = dict(plot_nulls=(plot_nulls, True), nulls_dict=(nulls_dict, None),
+                                     nullplot_kwargs=(nullplot_kwargs or None, None))
+            _bad = [k for k, (v, d) in _categorical_only.items()
+                    if ((v is not None) if d is None else (v != d))]
+            if _bad:
+                lgr.critical_raise(
+                    f"plot(kind='heatmap'): {', '.join(repr(k) for k in _bad)} only apply to "
+                    "kind='categorical' (null distributions per X map). The heatmap sizes each "
+                    "cell by |Z| against its own null.", TypeError)
+            return self._plot_heatmap(
+                method=method, stats=stats, X_reduction=X_reduction, Y_transform=Y_transform,
+                xsea=xsea, Y_maps=Y_maps, X_maps=X_maps, values=values, mc_method=mc_method,
+                annot_p=annot_p, permute_what=permute_what, maps_method=maps_method,
+                title=title, sort_by=sort_by, n_categories=n_categories,
+                colocalizations_dict=colocalizations_dict, p_dict=p_dict, pc_dict=pc_dict,
+                fig=fig, ax=ax, figsize=figsize, show=show, plot_kwargs=plot_kwargs)
         # kwargs
         plot_kwargs = {} if plot_kwargs is None else dict(plot_kwargs)
         nullplot_kwargs = {} if nullplot_kwargs is None else dict(nullplot_kwargs)
@@ -5778,7 +6146,7 @@ class NiSpace:
                           Y_transform=Y_transform, xsea=xsea, maps_method=maps_method)
 
         # "rho" on the Fisher-z scale? XSEA always pools on it (forced for correlations); else the
-        # r_to_z of the stored result. Unknown for a passed-in result -> labelled plain "Rho".
+        # r_to_z of the stored result. Unknown for a passed-in result -> labelled plain "ρ" / "r".
         _rho_is_z = colocalizations_dict is None and (
             bool(xsea) or self._coloc_kwargs_by_method.get(method, {}).get("r_to_z", True))
         # XSEA: set sizes for the category labels, from the X the sets were built from
@@ -6050,7 +6418,9 @@ class NiSpace:
                     p_df=p_dict[stat] if p_dict is not None else None,
                     pc_df=pc_dict[stat] if pc_dict is not None else None,
                     values=values,
-                    mc_method=mc_method or _annot_mc,
+                    # label form (e.g. "fdr_bh" -> "p_fdr‐bh"), as in the heatmap
+                    mc_method=mc_method or (_get_correct_mc_method(_annot_mc)
+                                            if _annot_mc else None),
                     sort_order=_sort_order,
                     annot_p=annot_p,
                     z_method=_z_method,
@@ -6060,8 +6430,10 @@ class NiSpace:
                     figsize=figsize,
                     kwargs=plot_kwargs,
                     null_kwargs=nullplot_kwargs,
+                    null_style=plot_nulls if isinstance(plot_nulls, str) else None,
                     rho_is_z=_rho_is_z,
                     set_sizes=_set_sizes,
+                    method=method,
                 )
 
             if show:

@@ -6,6 +6,7 @@ needs a real combined parcellation: tests/integration/test_plot_correlation_comb
 import re
 
 import matplotlib.pyplot as plt
+import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
@@ -126,11 +127,21 @@ def _case_control(rng, _nsp, n_per_group=6):
     return nsp, x, y, groups
 
 
+def _shared_legends(fig):
+    from nispace.core.plot_layout import LEGEND_GID
+    return [(a, b) for a in fig.axes for b in a.artists if b.get_gid() == LEGEND_GID]
+
+
 def _legend_texts(fig):
-    """Texts of the (single) legend: a figure legend, or an axes legend."""
-    legends = list(fig.legends) + [a.get_legend() for a in fig.axes if a.get_legend()]
-    assert len(legends) == 1
-    return [t.get_text() for t in legends[0].get_texts()]
+    """Entry labels of the (single) legend: the shared legend (core.plot_layout), one titled
+    section; no matplotlib legends."""
+    legends = _shared_legends(fig)
+    assert len(legends) == 1 and not fig.legends
+    assert not any(a.get_legend() for a in fig.axes)
+    texts = [t.get_text() for t in legends[0][1].findobj(matplotlib.text.Text)
+             if t.get_text().strip()]          # without blank continuation titles
+    assert texts[0] in ("Y maps", "Group means", "Parcels")      # the section title
+    return texts[1:]
 
 
 def _line_slopes(ax):
@@ -256,7 +267,7 @@ def test_lines_subject_wise_transform_keeps_group_labels(rng, _nsp):
     # default for <= 20 rows: one legend entry per map (the subjects), plus the overall mean
     fig, axes = nsp.plot(kind="correlation", Y_transform="zscore(b,a)", Y_maps="all",
                          X_maps="x1", show=False)
-    assert _legend_texts(fig) == [f"s{i}" for i in range(6, 12)] + ["mean"]
+    assert _legend_texts(fig) == [f"s{i}" for i in range(6, 12)] + ["Mean"]
 
 
 def test_lines_per_map_default_legend_and_mean(rng, _nsp):
@@ -270,8 +281,12 @@ def test_lines_per_map_default_legend_and_mean(rng, _nsp):
     r = nsp.get_colocalizations("spearman")
     fig, axes = nsp.plot(kind="correlation", Y_maps="all",
                          plot_kwargs={"ranks": True, "standardize": True}, show=False)
-    assert _legend_texts(fig) == names + ["mean"]   # one legend, right of the figure
-    assert fig.legends
+    assert _legend_texts(fig) == names + ["Mean"]   # one legend, right of the panel grid
+    (leg_ax, leg), = _shared_legends(fig)
+    assert leg_ax is axes[-1]                       # top-right panel (one row of 3)
+    fig.canvas.draw()
+    rend = fig.canvas.get_renderer()
+    assert leg.get_window_extent(rend).x0 > axes[-1].get_window_extent(rend).x1
     for ax, lab in zip(axes, ["x1", "x2", "x3"]):
         lines = ax.get_lines()
         slopes = _line_slopes(ax)
@@ -281,6 +296,42 @@ def test_lines_per_map_default_legend_and_mean(rng, _nsp):
         assert lines[6].get_linestyle() == "--"
     with pytest.raises(ValueError, match="line_labels"):
         nsp.plot(kind="correlation", Y_maps="all", plot_kwargs={"line_labels": "x"}, show=False)
+
+
+def test_lines_legend_readable_labels_and_palette_by_original_label(rng, _nsp):
+    """Per-map legend entries use the cleaned map labels (as the heatmap); a palette dict keyed
+    by the original Y labels still applies."""
+    x = pd.DataFrame(rng.normal(size=(2, N_PARCELS)), index=["x1", "x2"])
+    names = ["dx-mdd_age-adult_pub-schmaal2017", "dx-scz_pub-vanerp2018"]
+    y = pd.DataFrame(rng.normal(size=(2, N_PARCELS)), index=names)
+    nsp = _nsp(x, y)
+    nsp.colocalize("spearman")
+    fig, axes = nsp.plot(kind="correlation", Y_maps="all", show=False,
+                         plot_kwargs={"palette": {names[0]: "red", names[1]: "blue"}})
+    assert _legend_texts(fig) == ["MDD (adult)", "SCZ", "Mean"]
+    assert [l.get_color() for l in axes[0].get_lines()[:2]] == ["red", "blue"]
+
+
+def test_lines_tall_legend_columns_keep_panel_size(rng, _nsp):
+    """A legend taller than the panels continues in further columns (sections never shrink the
+    panels): the own figure gets wider instead, the panels keep their size."""
+    x = pd.DataFrame(rng.normal(size=(2, N_PARCELS)), index=["x1", "x2"])
+    n = 16
+    y = pd.DataFrame(rng.normal(size=(n, N_PARCELS)), index=[f"map{i}" for i in range(n)])
+    nsp = _nsp(x, y)
+    nsp.colocalize("spearman")
+    fig_few, axes_few = nsp.plot(kind="correlation", Y_maps=["map0", "map1"], show=False)
+    fig, axes = nsp.plot(kind="correlation", Y_maps="all", show=False)
+    assert _legend_texts(fig) == [f"map{i}" for i in range(n)] + ["Mean"]
+    for f in (fig_few, fig):
+        f.canvas.draw()
+    rend, rend_few = fig.canvas.get_renderer(), fig_few.canvas.get_renderer()
+    (_, leg), = _shared_legends(fig)
+    leg_box, ax_box = leg.get_window_extent(rend), axes[-1].get_window_extent(rend)
+    assert leg_box.height <= ax_box.height * 1.3           # columns, not one tall column
+    assert fig.get_figwidth() > fig_few.get_figwidth()
+    assert ax_box.width == pytest.approx(axes_few[-1].get_window_extent(rend_few).width, rel=0.1)
+    assert leg_box.x1 <= fig.bbox.x1 + 1                      # inside the figure
 
 
 def test_lines_more_than_20_maps_fall_back_to_groups(rng, _nsp):

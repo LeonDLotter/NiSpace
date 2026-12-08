@@ -1,14 +1,12 @@
 import inspect
+from collections import namedtuple
 import matplotlib as mpl        
 import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
-from matplotlib.ticker import MaxNLocator
-from matplotlib.collections import PatchCollection
 import pandas as pd
 import numpy as np
 import seaborn as sns
 import seaborn.objects as sno
-from sklearn.preprocessing import minmax_scale
 from nilearn.plotting import view_surf as view_surf_nilearn
 from nilearn.plotting import plot_surf_stat_map, plot_surf_contours, plot_glass_brain, plot_stat_map
 from nilearn.image import new_img_like
@@ -34,18 +32,10 @@ def _merge_opts(name, defaults, user, allowed=None):
 from .utils.utils import vect_to_vol_arr, set_log, apply_mni_mask
 from .datasets import fetch_parcellation, fetch_template, parcellation_lib, template_lib
 from .core.constants import _SPACE_DEFAULT_VOL
+from .core import plot_layout as _layout
+from .core.plot_layout import p_label as _p_label
 from ._patches import apply_surface_plot_patches
 apply_surface_plot_patches()
-
-
-def _p_label(mc_method=None):
-    """Math-text label for a p-value, e.g. "$p_{\\mathrm{fdr‐bh}}$". "_" and "-" in
-    `mc_method` become a Unicode hyphen (U+2010): math-text renders "-" as a minus sign,
-    even inside \\mathrm."""
-    if not mc_method:
-        return r"$p_{\mathrm{uncorrected}}$"
-    sub = mc_method.replace("_", "‐").replace("-", "‐")
-    return rf"$p_{{\mathrm{{{sub}}}}}$"
 
 
 def _math_italic(text):
@@ -78,15 +68,17 @@ def _z_regression_label(regress_x, regress_y, zy_matched=False, z_names=(), max_
 
 def nice_stats_labels(string, add_dollars=True):
     """Map an internal stat/method name (e.g. "pearson", "cohen") to a nicely
-    formatted display label (e.g. "Pearson's Rho"), optionally wrapped in
-    matplotlib math-text dollar signs. Unrecognized strings are returned as-is.
+    formatted display label (e.g. "Pearson's r"), optionally wrapped in
+    matplotlib math-text dollar signs (ρ as \\rho). Unrecognized strings are returned as-is.
+    The statistic "rho" is the correlation of either method: :func:`nice_stat_label` gives its
+    symbol for a method (ρ for Spearman, r for Pearson).
     """
     replace_dict = {
         "r2": "R^2",
         "R2": "R^2",
         "beta": "Beta",
-        "spearman": "Spearman's Rho",
-        "pearson": "Pearson's Rho",
+        "spearman": "Spearman's ρ",
+        "pearson": "Pearson's r",
         "mi": "Mutual Information",
         "mlr": "MLR",
         "slr": "SLR",
@@ -108,7 +100,7 @@ def nice_stats_labels(string, add_dollars=True):
         "hedges": "Hedges' g",
         "psc": "PSC",
         "md": "MD",
-        "rho": "Rho",
+        "rho": "ρ",
         "ci": "95% CI",
         "mean": "Mean",
         "median": "Median",
@@ -122,8 +114,16 @@ def nice_stats_labels(string, add_dollars=True):
     }
     result = replace_dict.get(string, string)
     if add_dollars:
-        return "$" + result.replace(' ', r'\ ') + "$"
+        return "$" + result.replace(' ', r'\ ').replace("ρ", r"\rho") + "$"
     return result
+
+
+def nice_stat_label(stat, method=None, add_dollars=True):
+    """Display label of a stored statistic: for "rho", the correlation symbol of `method`
+    (r for "pearson", else ρ); other statistics as :func:`nice_stats_labels`."""
+    if stat == "rho" and method == "pearson":
+        return "$r$" if add_dollars else "r"
+    return nice_stats_labels(stat, add_dollars)
 
 
 # Display labels for PET target names (matplotlib math text). Exact-name lookup only: names not
@@ -291,13 +291,15 @@ def print_significance(ax, p_values, q_values=None, coloc_values=None,
     Parameters
     ----------
     mode : True / "stars" / "text" / "both" / False
-        True/"stars": draw ☆/★ symbols. "text": draw numeric p-value. "both": both.
+        True/"stars": draw ☆/★ symbols. "text": the uncorrected p-value as a number where
+        p < 0.05 (corrected significance: bold category label). "both": both.
     mc_method : str or None
         Name of the MC correction method, used for legend labels.
 
     Returns
     -------
-    (handles, labels) : lists for legend integration.
+    (handles, labels) : lists for legend integration (the shared layout of
+        :mod:`nispace.core.plot_layout`); a handle None is a text-only row.
     """
     if mode is False:
         return [], []
@@ -397,14 +399,9 @@ def print_significance(ax, p_values, q_values=None, coloc_values=None,
             elif p < 0.05:
                 ann_parts.append(symbols[0])
                 _any_open = True
-        if mode == "text":
-            if p < 0.05:
-                ann_parts.append(_fmt_p(q if (has_q and q < 0.05) else p))
-                _any_text = True
-        elif mode == "both":
-            if p < 0.05:
-                ann_parts.append(_fmt_p(p))  # always uncorrected alongside stars
-                _any_text = True
+        if mode in ("text", "both") and p < 0.05:
+            ann_parts.append(_fmt_p(p))  # always uncorrected (corrected: bold label / ★)
+            _any_text = True
         if not ann_parts:
             continue
 
@@ -450,32 +447,21 @@ def print_significance(ax, p_values, q_values=None, coloc_values=None,
         for lab, w in zip(_new_labs, _weights):
             lab.set_weight(w)
 
-    # build legend proxy handles using Line2D with custom math-text markers
-    _p_unc = _p_label()
-    _p_mc = _p_label(mc_method)
+    # legend rows: the shared wording (core.plot_layout.significance_rows), ★ first
     _star_size = symbol_size * 0.75
     if mode in ("stars", "both"):
-        if _any_open:
-            h_open = mpl.lines.Line2D(
-                [], [], linestyle="none", marker=f"${symbols[0]}$",
-                markersize=_star_size, markeredgewidth=0.1, color="k"
-            )
-            handles.append(h_open)
-            labels_out.append(f"{_p_unc} < 0.05")
-        if _any_filled:
-            h_filled = mpl.lines.Line2D(
-                [], [], linestyle="none", marker=f"${symbols[1]}$",
-                markersize=_star_size, markeredgewidth=0.1, color="k"
-            )
-            handles.append(h_filled)
-            labels_out.append(f"{_p_mc} < 0.05")
-    if mode in ("text", "both") and _any_text:
-        h_txt = mpl.lines.Line2D(
-            [], [], linestyle="none", marker=r"$0.001$",
-            markersize=24, markeredgewidth=0, color="k"
-        )
-        handles.append(h_txt)
-        labels_out.append(f"{_p_unc}")
+        for sym, lab in _layout.significance_rows(_any_filled, _any_open, has_q, mc_method):
+            handles.append(mpl.lines.Line2D(
+                [], [], linestyle="none",
+                marker=f"${symbols[_layout.SIG_SYMBOLS.index(sym)]}$",
+                markersize=_star_size, markeredgewidth=0.1, color="k"))
+            labels_out.append(lab)
+    if mode in ("text", "both") and _any_text:   # text-only rows (handle None)
+        handles.append(None)
+        labels_out.append("Numbers: $p$ < 0.05" + (" (uncorr.)" if has_q else ""))
+        if mode == "text" and bold_labels and has_q and np.any(q_values < 0.05):
+            handles.append(None)
+            labels_out.append(f"Bold label: {_layout.p_label(mc_method)} < 0.05")
 
     return handles, labels_out
 
@@ -496,6 +482,36 @@ def pivot_brainspan_result(brainspan_vector):
         .pivot_table(index="stage", columns="region", values=brainspan_vector.name, observed=False)
     )
 
+
+
+def _catplot_color_scale(data_long, categorical_var, continuous_var, color_how, color_which,
+                         color_center, color_limits=None):
+    """Colour scale of catplot: (colour variable, colormap/palette name, data range). For
+    `color_how="continuous"`, "auto" is "icefire" centred at 0 if the data cross zero, else
+    "inferno"; `color_limits` (lower, upper; None keeps the data limit) overrides the range."""
+    data_range = None
+    if not color_how:
+        return None, color_which, None
+    if color_how.lower().startswith("cont") and data_long.shape[0] > 1:
+        data_min, data_max = data_long[continuous_var].min(), data_long[continuous_var].max()
+        if color_which == "auto":
+            if (data_min > 0 and data_max < 0) or (data_min < 0 and data_max > 0):
+                color_which = "icefire"
+                color_center = True
+            else:
+                color_which = "inferno"
+        if color_center:
+            r = np.max(np.abs([data_min, data_max]))
+            data_range = (-r, r)
+        else:
+            data_range = (data_min, data_max)
+        if color_limits is not None:
+            data_range = tuple(lim if lim is not None else d
+                               for lim, d in zip(color_limits, data_range))
+        return continuous_var, color_which, data_range
+    if color_how.lower().startswith("cat"):
+        return categorical_var, "Spectral", None
+    return None, color_which, None
 
 
 def catplot(fig, ax, data_long, categorical_var="variable", continuous_var="value", group_var=None,
@@ -650,40 +666,10 @@ def catplot(fig, ax, data_long, categorical_var="variable", continuous_var="valu
         data_long[categorical_var] = pd.Categorical(data_long[categorical_var], category_order, ordered=True)
         
     # color by continuous variable
-    if "color" in limits.keys():
-        data_range_lim = limits.pop("color")
-    if color_how:
-        if color_how.lower().startswith("cont") and data_long.shape[0] > 1:
-            color_var = continuous_var
-            data_min, data_max = data_long[continuous_var].min(), data_long[continuous_var].max()
-            if color_which == "auto":
-                if (data_min > 0 and data_max < 0) or (data_min < 0 and data_max > 0):
-                    color_which = "icefire"
-                    color_center = True
-                else:
-                    color_which = "inferno"
-            if color_center:
-                data_range = np.max(np.abs([data_min, data_max]))
-                data_range = (-data_range, data_range)
-            else:
-                data_range = (data_min, data_max)
-            if "data_range_lim" in locals():
-                data_range = list(data_range)
-                for i, lim in enumerate(data_range_lim):
-                    data_range[i] = lim if lim is not None else data_range[i]
-                data_range = tuple(data_range)
-                
-        # color by categorical variable
-        elif color_how.lower().startswith("cat"):
-            color_var = categorical_var
-            color_which = "Spectral"    
-            
-        # else no coloring
-        else:
-            color_var = None    
-    else:
-        color_var = None   
-            
+    color_var, color_which, data_range = _catplot_color_scale(
+        data_long, categorical_var, continuous_var, color_how, color_which, color_center,
+        limits.pop("color", None))
+
     # label handler
     def handle_label(label, agg_method=None):
         if not label:
@@ -814,16 +800,195 @@ def catplot(fig, ax, data_long, categorical_var="variable", continuous_var="valu
     if legend["plot"]:
         move_legend_fig_to_ax(fig, ax, loc=legend["loc"], bbox_to_anchor=legend["bbox_to_anchor"],
                               **legend["kwargs"])
-    else:
-        fig.legends[-1].set_visible(False)
-        
+    elif fig.legends:
+        fig.legends.pop()
+
     return plot
+
+
+class _NullLinesProxy(mpl.lines.Line2D):
+    """Legend handle standing for the null lines (drawn by _NullLinesHandler)."""
+
+    def __init__(self, color="0.4", linewidth=0.6):
+        super().__init__([], [], color=color, linewidth=linewidth)
+
+
+class _NullLinesHandler(mpl.legend_handler.HandlerBase):
+    """Legend handle for the null lines: a few thin vertical lines whose opacity follows a
+    bell shape, like a stretch of the drawn null."""
+
+    def create_artists(self, legend, orig_handle, xdescent, ydescent, width, height, fontsize,
+                       trans):
+        from matplotlib.collections import LineCollection
+        n = 11
+        xs = np.linspace(-xdescent, -xdescent + width, n)
+        alphas = 0.15 + 0.75 * np.exp(-0.5 * (np.linspace(-2, 2, n)) ** 2)
+        rgba = np.tile(mpl.colors.to_rgba(orig_handle.get_color()), (n, 1))
+        rgba[:, 3] = alphas * (1.0 if orig_handle.get_alpha() is None else orig_handle.get_alpha())
+        y0, y1 = -ydescent, -ydescent + height
+        lc = LineCollection([[(x_, y0), (x_, y1)] for x_ in xs], colors=rgba,
+                            linewidths=orig_handle.get_linewidth(), transform=trans)
+        return [lc]
+
+
+def _prepend_legend_entry(ax, handle, label, handler_map, legend_opts):
+    """Put one entry first in the axes legend, before the boxes of the existing legend (which
+    move_legend_fig_to_ax builds from boxes, so its handles cannot be re-collected)."""
+    leg = ax.get_legend()
+    if leg is None:
+        ax.legend([handle], [label], loc=legend_opts["loc"],
+                  bbox_to_anchor=legend_opts["bbox_to_anchor"], handler_map=handler_map,
+                  **legend_opts["kwargs"])
+        return
+    old_boxes = leg.get_children()[0].get_children()[:]
+    leg_kwargs = {"title": leg.get_title().get_text(), "loc": leg._loc,
+                  "handler_map": handler_map, "frameon": leg.get_frame_on()}
+    if leg._bbox_to_anchor is not None:
+        pts = leg._bbox_to_anchor._bbox.get_points()
+        leg_kwargs["bbox_to_anchor"] = tuple(pts[np.max(np.abs(pts), axis=1).argmax()])
+    new_leg = ax.legend([handle], [label], **leg_kwargs)
+    new_leg.get_children()[0].get_children().extend(old_boxes)
+
+
+def _null_lines_alpha(n_values, alpha):
+    """Opacity of one null value: `alpha` if a number; "auto" = 40 / n, within 0.03-0.35, so a
+    null of few permutations shows as few separate lines and a large null as a fine texture."""
+    if alpha == "auto":
+        return float(np.clip(40 / max(n_values, 1), 0.03, 0.35))
+    return float(alpha)
+
+
+def _draw_null_lines(ax, data_long, categorical_var, continuous_var, categorical_axis, cats,
+                     opts):
+    """Draw each null value as a thin line across its category (see nullplot, `lines`). Values
+    are binned on one grid of `n_bins` bins over the range of all null values; a bin holding n
+    values draws one line with the opacity of n overlapping lines, 1 - (1 - a)^n. There are
+    never more lines than null values."""
+    from matplotlib.collections import LineCollection
+    cat_ax = ax.xaxis if categorical_axis == "x" else ax.yaxis
+    new_units = cat_ax.units is None
+    if new_units:
+        cat_ax.update_units(np.array([str(c) for c in cats]))
+    values = pd.to_numeric(data_long[continuous_var], errors="coerce").to_numpy(float)
+    finite = np.isfinite(values)
+    if not finite.any():
+        return None
+    lo, hi = np.min(values[finite]), np.max(values[finite])
+    n_bins = int(opts["n_bins"])
+    if n_bins < 1:
+        lgr.critical_raise(f"'lines' option 'n_bins' must be >= 1, got {n_bins}.", ValueError)
+    width = (hi - lo) / n_bins
+    rgb = mpl.colors.to_rgb(opts["color"])
+    h = opts["height"] / 2
+    segs, cols = [], []
+    for c in cats:
+        v = pd.to_numeric(data_long.loc[data_long[categorical_var] == c, continuous_var],
+                          errors="coerce").to_numpy(float)
+        v = v[np.isfinite(v)]
+        if v.size == 0:
+            continue
+        a = _null_lines_alpha(v.size, opts["alpha"])
+        idx = (np.clip(((v - lo) / width).astype(int), 0, n_bins - 1) if width > 0
+               else np.zeros(v.size, int))
+        bins, counts = np.unique(idx, return_counts=True)
+        pos_c = lo + (bins + 0.5) * width if width > 0 else np.full(bins.size, lo)
+        pos_cat = float(cat_ax.convert_units(str(c)))
+        for p_, n_ in zip(pos_c, counts):
+            seg = [(p_, pos_cat - h), (p_, pos_cat + h)]
+            segs.append(seg if categorical_axis == "y" else [s[::-1] for s in seg])
+            cols.append((*rgb, 1 - (1 - a) ** n_))
+    lc = LineCollection(segs, colors=cols, linewidths=opts["linewidth"], gid="nispace-null-lines",
+                        **({"zorder": -200} | opts["kwargs"]))
+    ax.add_collection(lc, autolim=False)
+    # the continuous axis covers all null values, the categorical axis all categories
+    span = hi - lo if hi > lo else 1.0
+    get_c = ax.get_xlim if categorical_axis == "y" else ax.get_ylim
+    set_c = ax.set_xlim if categorical_axis == "y" else ax.set_ylim
+    if new_units and not ax.has_data():
+        set_c(lo - 0.05 * span, hi + 0.05 * span)
+    else:
+        c0, c1 = get_c()
+        flip = c0 > c1
+        c_lo, c_hi = min(c0, c1), max(c0, c1)
+        c_lo, c_hi = min(c_lo, lo - 0.02 * span), max(c_hi, hi + 0.02 * span)
+        set_c((c_hi, c_lo) if flip else (c_lo, c_hi))
+    if new_units:
+        k = len(cats)
+        if categorical_axis == "y":
+            ax.set_ylim(k - 0.5, -0.5)
+        else:
+            ax.set_xlim(-0.5, k - 0.5)
+    return lc
+
+
+def _nullplot_opts(lines=None, bands=None, median_line=None, violins=None):
+    """nullplot's display options merged over their defaults (unknown keys raise TypeError)."""
+    lines = _merge_opts("lines", dict(
+        plot=True, label="Null values", color="0.4", alpha="auto", linewidth=0.6, height=0.7,
+        n_bins=1000, kwargs={}
+    ), lines)
+    bands = _merge_opts("bands", dict(
+        plot=False, label=True, label_prefix="Null percentile ",
+        alpha=0.1,
+        edgewidth=1,
+        edgestyle="-",
+        edgealpha=0.3,
+        kwargs={"zorder": -200}
+    ), bands)
+    median_line = _merge_opts("median_line", dict(
+        plot=False, label="Null percentile 50",
+        alpha=0.6,
+        kwargs={"zorder": -150}
+    ), median_line)
+    violins = _merge_opts("violins", dict(
+        plot=False, label="Null distribution",
+        kwargs={}
+    ), violins)
+    violins["kwargs"] = {"zorder": 100, "density_norm": "width", "cut": 0, "inner": "quart",
+                         "fill": False, "edgecolor": "k", "linewidth": 1} | violins["kwargs"]
+    return lines, bands, median_line, violins
+
+
+def _null_band_colors(color_which, n):
+    """Colours of the n nested percentile bands and (last) the median line."""
+    if color_which:
+        try:
+            return sns.color_palette(color_which, n + 1)
+        except (KeyError, ValueError):
+            return [color_which] * (n + 1)
+    return ["0.3"] * (n + 1)
+
+
+def _null_legend_rows(lines, bands, median_line, violins, color_which="viridis_r",
+                      quantiles_below_median=(0.01, 0.05, 0.25)):
+    """Legend rows [(handle, label), ...] of the null display drawn with these (merged)
+    options: the lines, the percentile bands with the median, or the violins."""
+    rows = []
+    if lines["plot"] and lines["label"]:
+        rows.append((_NullLinesProxy(lines["color"], lines["linewidth"]), lines["label"]))
+    if bands["plot"]:
+        q = sorted(quantiles_below_median)
+        colors = _null_band_colors(color_which, len(q))
+        for c, qq in zip(colors, q):
+            rows.append((mpl.patches.Patch(facecolor=mpl.colors.to_rgba(c, bands["alpha"]),
+                                           edgecolor=mpl.colors.to_rgba(c, bands["edgealpha"]),
+                                           linewidth=bands["edgewidth"]),
+                         f"{bands['label_prefix']}{qq * 100:g}–{(1 - qq) * 100:g}"))
+        if median_line["plot"] and median_line["label"]:
+            rows.append((mpl.lines.Line2D([], [], color=colors[-1], alpha=median_line["alpha"]),
+                         median_line["label"]))
+    if violins["plot"] and violins["label"]:
+        vk = violins["kwargs"]
+        rows.append((mpl.patches.Patch(facecolor="none", edgecolor=vk.get("edgecolor", "k"),
+                                       linewidth=vk.get("linewidth", 1)), violins["label"]))
+    return rows
 
 
 def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="value",
              categorical_axis="x", category_order=None,
              color_which="viridis_r",
              quantiles_below_median=[0.01, 0.05, 0.25],
+             lines=None,
              bands=None,
              median_line=None,
              violins=None,
@@ -831,14 +996,21 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
              limits=None,
              legend=None
              ):
-    """Draw a null distribution as shaded percentile bands with a median
-    line (and optionally overlaid violins), per level of `categorical_var`.
+    """Draw a null distribution per level of `categorical_var`: by default each null value as
+    a thin line across its category; optionally shaded percentile bands with a median line,
+    or violins.
 
-    Built on `seaborn.objects`. For each category, the empirical quantiles of
-    `continuous_var` (from `data_long`, typically a long-format table of null
-    permutation values) are computed at `quantiles_below_median` and their
-    mirror image above the median, then drawn as nested translucent bands
-    with the median as a solid line.
+    The default display (`lines`) shows the null values themselves, without smoothing: a
+    bimodal or skewed null stays visible, and a null of few permutations shows as few
+    separate lines. The values are binned on one grid of ``n_bins`` bins over the range of all
+    null values (independent of the number of permutations and of the figure size); a bin
+    with n values draws one line with the opacity of n overlapping lines. So there are never
+    more lines than null values.
+
+    The percentile bands (`bands`, `median_line`; built on `seaborn.objects`) join the
+    categories into one band: the empirical quantiles of `continuous_var` at
+    `quantiles_below_median` and their mirror image above the median, drawn as nested
+    translucent bands with the median as a solid line.
 
     Parameters
     ----------
@@ -864,14 +1036,24 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
     quantiles_below_median : list of float, default [0.01, 0.05, 0.25]
         Quantiles below 0.5 defining the band edges; each is mirrored to
         ``1 - q`` to form one band, giving nested bands from widest to narrowest.
+    lines : dict, optional
+        The null values as thin lines (default display). Keys: ``"plot"`` (default True),
+        ``"label"`` (legend entry, default "Null values"; False for none), ``"color"``
+        (default "0.4"), ``"alpha"`` (opacity of one value; default "auto" = 40 / number of
+        null values, within 0.03-0.35), ``"linewidth"`` (points, default 0.6), ``"height"``
+        (fraction of the category spacing, default 0.7), ``"n_bins"`` (default 1000),
+        ``"kwargs"`` (to `matplotlib.collections.LineCollection`).
     bands : dict, optional
-        Band styling/labeling (keys: ``"plot"``, ``"label"``, ``"label_prefix"``,
-        ``"alpha"``, ``"edgewidth"``, ``"edgestyle"``, ``"edgealpha"``, ``"kwargs"``).
+        Band styling/labeling (keys: ``"plot"`` (default False), ``"label"``,
+        ``"label_prefix"``, ``"alpha"``, ``"edgewidth"``, ``"edgestyle"``, ``"edgealpha"``,
+        ``"kwargs"``).
     median_line : dict, optional
-        Median line styling (keys: ``"plot"``, ``"label"``, ``"alpha"``, ``"kwargs"``).
+        Median line styling (keys: ``"plot"`` (default False), ``"label"``, ``"alpha"``,
+        ``"kwargs"``).
     violins : dict, optional
-        Optional overlaid violin plot of the raw null distribution (keys:
-        ``"plot"``, ``"label"``, ``"legend"``, ``"kwargs"``).
+        Violin plot of the null distribution (keys: ``"plot"`` (default False), ``"label"``
+        (legend entry; False for none), ``"kwargs"`` (to `seaborn.violinplot`, over the
+        defaults: outlines only, quartiles inside, black)).
     labels : dict, optional
         Forwarded to `Plot.label()`; the continuous axis defaults to
         `continuous_var` unless overridden.
@@ -886,25 +1068,7 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
     seaborn.objects.Plot
         The finalized, already-rendered `Plot` object.
     """
-    bands = _merge_opts("bands", dict(
-        plot=True, label=True, label_prefix="Null percentile ",
-        alpha=0.1,
-        edgewidth=1,
-        edgestyle="-",
-        edgealpha=0.3,
-        kwargs={"zorder": -200}
-    ), bands)
-    median_line = _merge_opts("median_line", dict(
-        plot=True, label="Null percentile 50",
-        alpha=0.6,
-        kwargs={"zorder": -150}
-    ), median_line)
-    violins = _merge_opts("violins", dict(
-        plot=False, label="Null distribution",
-        legend=None,
-        kwargs={"zorder": 100, "density_norm": "width", "cut": 0, "inner": "quart",
-                "fill": False, "edgecolor": "k", "linewidth": 1}
-    ), violins)
+    lines, bands, median_line, violins = _nullplot_opts(lines, bands, median_line, violins)
     legend = _merge_opts("legend", dict(
         plot=True,
         loc="center left",
@@ -939,13 +1103,7 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
     ).reset_index()
         
     # color
-    if color_which:
-        try:
-            colors = sns.color_palette(color_which, len(quantiles_below_median) + 1)# [1:-1]
-        except KeyError:
-            colors = [color_which] * len(quantiles_below_median) 
-    else:
-        colors = ["0.3"] * len(quantiles_below_median)
+    colors = _null_band_colors(color_which, len(quantiles_below_median))
     
     ## PLOT OBJECT
     plot = sno.Plot() # data=data_long, **xy
@@ -987,311 +1145,761 @@ def nullplot(fig, ax, data_long, categorical_var="variable", continuous_var="val
             categorical_axis: categorical_var,
             continuous_axis: continuous_var,
         }
-        sns.violinplot(
-            data=data_long, **xy, 
-            label=violins["label"],
-            legend=violins["legend"],
-            **violins["kwargs"]         
-        )
+        sns.violinplot(data=data_long, **xy, ax=ax, legend=False, **violins["kwargs"])
     
     # FINALIZE
     plot = plot.limit(**limits).label(**labels).on(ax).plot()
-    
+
+    # NULL LINES (after the seaborn layers: the categorical axis then carries their units)
+    null_lines = None
+    if lines["plot"]:
+        cats = list(category_order) if category_order else list(pd.unique(data_long[categorical_var]))
+        null_lines = _draw_null_lines(ax, data_long, categorical_var, continuous_var,
+                                      categorical_axis, cats, lines)
+        for k, v in limits.items():
+            getattr(ax, f"set_{k}lim")(v)
+        for k, v in labels.items():
+            if k in ("x", "y") and not getattr(ax, f"get_{k}label")():
+                getattr(ax, f"set_{k}label")(v)
+
     ## LEGEND
     if legend["plot"]:
         move_legend_fig_to_ax(fig, ax, loc=legend["loc"], bbox_to_anchor=legend["bbox_to_anchor"],
                               **legend["kwargs"])
-    else:
-        fig.legends[-1].set_visible(False)
+        entries = []
+        if null_lines is not None and lines["label"]:
+            entries.append((_NullLinesProxy(lines["color"], lines["linewidth"]), lines["label"],
+                            {_NullLinesProxy: _NullLinesHandler()}))
+        if violins["plot"] and violins["label"]:
+            vk = violins["kwargs"]
+            entries.append((mpl.patches.Patch(facecolor="none", edgecolor=vk.get("edgecolor", "k"),
+                                              linewidth=vk.get("linewidth", 1)),
+                            violins["label"], {}))
+        for handle, label, handler in entries[::-1]:
+            _prepend_legend_entry(ax, handle, label, handler, legend)
+    elif fig.legends:
+        fig.legends.pop()
 
     return plot
 
 
-def heatmap(ax,
-            data_colors=None,
-            data_sizes=None, 
-            data_shapes=None,
-            mapping_shapes=None,
-            annotation=None,
+# HEATMAP ==========================================================================================
+# Cells are polygons in data units (one PolyCollection), edges in points. Legend handles and the
+# legend column are tied to the axes by lazy transforms, so they match the cells after resizing,
+# constrained layout, aspect adjustment and savefig(dpi=...).
+
+def _unit_circle(n=48):
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return 0.5 * np.c_[np.cos(t), np.sin(t)]
+
+
+# unit shapes centred at 0 that fill a 1 x 1 cell at size 1
+_HM_UNIT = {
+    "square": 0.5 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]], float),
+    "circle": _unit_circle(),
+    "diamond": 0.5 * np.array([[0, -1], [1, 0], [0, 1], [-1, 0]], float),
+}
+# factors that give shapes of equal size the area of the square (equal visual weight)
+_HM_AREA = {"square": 1.0, "circle": np.sqrt(4 / np.pi), "diamond": np.sqrt(2)}
+_HM_SHAPE_ALIASES = {"s": "square", "o": "circle", "D": "diamond", "d": "diamond"}
+_HM_ENCODINGS = ("auto", "tiers", "z", None)
+_HM_SYMBOLS = ("☆", "★")   # uncorrected only / corrected, as print_significance
+# a five-pointed star's own centre (circumcentre) lies below the centre of its ink box (one
+# point up, two down): lift by this fraction of the font size (measured, DejaVu Sans) so the
+# star sits on the centre of a round marker
+_HM_STAR_LIFT = 0.055
+_HM_SYMBOL_BG = "0.55"         # grey disc behind the white legend symbols
+_HM_CELL_RANGE = (0.22, 0.4)   # cell="auto": inches per cell
+_HM_LINE_FRAC = 0.05           # linewidth="auto": fraction of the cell width
+_HM_HOLLOW_STROKE = 0.05       # extra outline of ☆, fraction of its font size
+
+
+def _hm_shape(shape):
+    s = _HM_SHAPE_ALIASES.get(shape, shape)
+    if s not in _HM_UNIT:
+        lgr.critical_raise(f"Unknown heatmap shape {shape!r}; use one of {list(_HM_UNIT)} "
+                           f"(or 's', 'o', 'D').", ValueError)
+    return s
+
+
+def _hm_area_factors(area_equal, shapes_used):
+    """Scale factor per shape: equal areas for equal sizes (if `area_equal`), normalized so the
+    largest shape in use fills the cell at size 1 (no marker extends beyond its cell)."""
+    if not area_equal:
+        return {s: 1.0 for s in _HM_UNIT}
+    top = max((_HM_AREA[s] for s in shapes_used), default=1.0)
+    return {s: _HM_AREA[s] / top for s in _HM_UNIT}
+
+
+def _hm_verts(x, y, size, shape, factor):
+    unit = _HM_UNIT[shape] * factor
+    return np.c_[x, y][:, None, :] + unit[None] * np.asarray(size, float)[:, None, None]
+
+
+class _PixelsToPoints(mtransforms.Affine2DBase):
+    """Lazy pixels -> points scaling (72 / fig.dpi) that follows dpi changes, e.g. during
+    savefig(dpi=...). ``fig.dpi_scale_trans.inverted()`` is a frozen snapshot instead."""
+    is_separable = True
+
+    def __init__(self, fig):
+        super().__init__()
+        self._fig = fig
+        self.set_children(fig.dpi_scale_trans)
+
+    def get_matrix(self):
+        s = 72.0 / self._fig.dpi
+        return np.array([[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _hm_cell_points(ax):
+    """Current width of one cell (one x data unit) of `ax` in points."""
+    t = ax.transData
+    return abs(t.transform((1, 0))[0] - t.transform((0, 0))[0]) * 72 / ax.figure.dpi
+
+
+def _hm_handle(ax, shape, size, facecolor="0.3", edgecolor="none", linewidth=0.0,
+               factor=1.0, symbol=None, symbol_size=None):
+    """Legend handle: a cell of `shape` and `size` (fraction of a cell) drawn in the data units
+    of `ax`, inside a box that also follows the cell size; the box origin is its centre.
+    `factor` scales the shape (from `_hm_area_factors`). With `symbol`, the box holds that
+    text symbol (in points `symbol_size`, colour `facecolor`) on a grey disc instead."""
+    from matplotlib.offsetbox import DrawingArea
+    min_pt = mpl.rcParams["legend.fontsize"]
+    min_pt = mpl.font_manager.FontProperties(size=min_pt).get_size_in_points()
+
+    class _CellBox(DrawingArea):
+        def __init__(self):
+            super().__init__(1, 1, 0, 0, clip=False)
+
+        def _size(self):
+            if symbol is not None:     # symbol entries: sized by the font, not the cell
+                return max(symbol_size * 1.7, min_pt)
+            return max(_hm_cell_points(ax), min_pt)
+
+        width = property(lambda self: self._size(), lambda self, v: None)
+        height = property(lambda self: self._size(), lambda self, v: None)
+        xdescent = property(lambda self: self._size() / 2, lambda self, v: None)
+        ydescent = property(lambda self: self._size() / 2, lambda self, v: None)
+
+    box = _CellBox()
+    if symbol is not None:     # white symbol on a grey disc, as on a cell marker
+        box.add_artist(mpl.patches.Circle((0, 0), symbol_size * 0.78, facecolor=_HM_SYMBOL_BG,
+                                          edgecolor="none", transform=box.get_transform()))
+        box.add_artist(mpl.text.Text(
+            0, _HM_STAR_LIFT * symbol_size, symbol, ha="center", va="center_baseline",
+            fontsize=symbol_size, color=facecolor, transform=box.get_transform(),
+            path_effects=(_hm_hollow_effect(symbol_size, facecolor)
+                          if symbol == _HM_SYMBOLS[0] else None)))
+        return box
+    shape = _hm_shape(shape)
+    unit = _HM_UNIT[shape] * factor * size
+    trans = (mtransforms.AffineDeltaTransform(ax.transData) + _PixelsToPoints(ax.figure)
+             + box.get_transform())
+    box.add_artist(mpl.patches.Polygon(unit, closed=True, transform=trans, facecolor=facecolor,
+                                       edgecolor=edgecolor, linewidth=linewidth))
+    return box
+
+
+def _hm_symbol_size(ax, fontsize):
+    """Default ☆/★ size in points: 55 % of the cell, between 0.6x and 1.7x the font size
+    (and never more than 62 % of the cell)."""
+    cell = _hm_cell_points(ax)
+    return float(min(np.clip(cell * 0.55, fontsize * 0.6, fontsize * 1.7), cell * 0.62))
+
+
+def _hm_hollow_effect(size, color):
+    """Path effect that thickens the thin outline of ☆ (a stroke in its own colour)."""
+    import matplotlib.patheffects as pe
+    return [pe.withStroke(linewidth=size * _HM_HOLLOW_STROKE, foreground=color)]
+
+
+def _hm_groups(groups, n, name):
+    """Runs of equal consecutive labels: [(label, first index, last index), ...]."""
+    groups = list(groups)
+    if len(groups) != n:
+        lgr.critical_raise(f"{name} must have one label per {name.split('_')[0]} "
+                           f"({n}), got {len(groups)}.", ValueError)
+    runs, start = [], 0
+    for i in range(1, n + 1):
+        if i == n or groups[i] != groups[start]:
+            runs.append((groups[start], start, i - 1))
+            start = i
+    return runs
+
+
+def _hm_draw_groups(ax, runs, axis, line_kws, label_kws):
+    """Separator lines between groups plus a group label outside the tick labels (placed at
+    draw time from the tick-label extent, so long labels never overlap it)."""
+    for _, _, last in runs[:-1]:
+        if axis == "x":
+            ax.axvline(last + 0.5, zorder=4, **line_kws)
+        else:
+            ax.axhline(last + 0.5, zorder=4, **line_kws)
+
+    def _tick_bbox(renderer, which=axis):
+        a = ax.xaxis if which == "x" else ax.yaxis
+        bb = a.get_tightbbox(renderer)
+        return bb if bb is not None else ax.get_window_extent(renderer)
+
+    for label, first, last in runs:
+        centre = (first + last) / 2
+        rot = label_kws.get("rotation", 0) % 180
+        if axis == "x":
+            ax.annotate(str(label), xy=(centre, 0), xycoords=("data", _tick_bbox),
+                        xytext=(0, -3), textcoords="offset points",
+                        ha="center" if rot in (0, 90) else "right",
+                        va="top", rotation_mode="anchor" if rot not in (0, 90) else "default",
+                        annotation_clip=False, **label_kws)
+        else:
+            ax.annotate(str(label), xy=(0, centre), xycoords=(_tick_bbox, "data"),
+                        xytext=(-4, 0), textcoords="offset points",
+                        ha="right" if rot != 90 else "center", va="center",
+                        annotation_clip=False, **label_kws)
+
+
+HeatmapResult = namedtuple("HeatmapResult", ["fig", "ax", "collection", "cax", "legend"])
+
+
+def heatmap(data=None, *,
+            ax=None,
+            sizes=None,
+            tiers=None,
             mask=None,
+            p=None,
+            pc=None,
+            z=None,
+            encoding="auto",
+            alpha=0.05,
+            mc_method=None,
+            highlight=None,
+            symbols="auto",
+            row_groups=None,
+            col_groups=None,
             cmap="auto",
-            symmetric_cmap=True,
-            size_scale=(0.2, 1),
+            vmin=None,
+            vmax=None,
+            center="auto",
+            color="0.35",
+            nan_color="0.85",
+            background="0.95",
             shape="square",
-            color="tab:blue",
-            edgecolor="k",
-            linewidth=0.075,
+            tier_map=None,
+            area_equal=True,
+            size_range=(0.3, 1.0),
+            size_limits=None,
+            size_scale="area",
+            edgecolor="white",
+            linewidth="auto",
             square=True,
-            spines=False,
-            spinewidth=0.1,
-            spinecolor="k",
-            xy_pad=0.1,
-            xtick_labels=None,
-            ytick_labels=None,
-            legend_orientation="vertical",
-            legend_colors=True,
-            legend_colors_kwargs=None,
-            legend_sizes=True,
-            legend_sizes_kwargs=None,
-            legend_shapes=True,
-            legend_shapes_kwargs=None,
-            ):
-    """Draw a heatmap-style grid of markers whose color, size, and/or shape
-    each independently encode a separate 2D array (`data_colors`,
-    `data_sizes`, `data_shapes`), with an optional boolean `mask` and
-    automatic legends for each encoded dimension.
+            xticklabels="auto",
+            yticklabels="auto",
+            xlabel_rotation=45,
+            colorbar=True,
+            colorbar_label=None,
+            cax=None,
+            legend=True,
+            size_label=None,
+            size_legend_values=None,
+            size_legend_fmt="{:.2g}",
+            tier_label=None,
+            highlight_label=None,
+            cell="auto",
+            figsize=None,
+            fontsize=None,
+            colorbar_kwargs=None,
+            highlight_kwargs=None,
+            symbol_kwargs=None,
+            group_kwargs=None):
+    """Heatmap of a 2D array whose cells can encode up to three further variables: size,
+    significance tier (size and/or shape), and an outline.
 
-    Experimental: this function is still under active development and its
-    parameters/behavior may change in future releases.
+    The typical use is a matrix of colocalizations (e.g. several Y maps x reference maps) with
+    colour = colocalization, size = abs(Z) of each cell against its own null distribution
+    (``encoding="z"``), and the significance as symbols, as in the categorical plot of
+    :meth:`NiSpace.plot`: ☆ = uncorrected p < `alpha` only, ★ = corrected p < `alpha`.
+    Without null-normalized values, ``encoding="tiers"`` shows the significance by the cell
+    size instead (full cell = significant after correction, medium = uncorrected only, small =
+    not significant). It also serves matrices without p-values, e.g. correlations between
+    reference maps (with ``mask`` for one triangle).
+    :meth:`NiSpace.plot` with ``kind="heatmap"`` calls this function.
+
+    Cells, legend markers and the legend column are bound to the axes by transforms evaluated
+    at draw time: legend markers always have the size of the cells, also after resizing, with
+    constrained layout, or when saving at another dpi. Legends are placed to the right of the
+    axes and are included in tight/constrained layouts.
+
+    Parameters
+    ----------
+    data : 2D array-like or pandas.DataFrame, optional
+        Values that set the cell colours. Without `data`, cells are drawn in `color`.
+        Row/column labels are taken from the first DataFrame among the inputs.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw into. If None, a figure is created with `cell` inches per cell.
+    sizes : 2D array-like, optional
+        Values that set the cell sizes, mapped from `size_limits` to `size_range`.
+        Overrides the sizes of `encoding="z"`.
+    tiers : 2D array-like, optional
+        Categorical values, mapped to (shape, size factor) by `tier_map`. Overrides the tiers
+        of `encoding="tiers"`. A tier mapped to None hides its cells.
+    mask : 2D bool array-like, optional
+        Cells where `mask` is True are not drawn (as in ``seaborn.heatmap``).
+    p, pc : 2D array-like, optional
+        Uncorrected and corrected p-values, used by `encoding`, `symbols` and
+        ``highlight=True``.
+    z : 2D array-like, optional
+        Null-normalized colocalizations (e.g. from
+        :meth:`NiSpace.get_normalized_colocalizations`), used by ``encoding="z"``.
+    encoding : {"auto", "z", "tiers", None}, default "auto"
+        ``"z"``: circles sized by ``abs(z)`` (`size_limits` default (0, 4), larger values
+        drawn at full size); cells where `z` is NaN (no null distribution) get no marker.
+        ``"tiers"``: square cells sized by significance: full size where ``pc < alpha``,
+        medium where only ``p < alpha``, small otherwise (needs `p`; without `pc`, two tiers).
+        ``"auto"``: ``"z"`` if `z` is given, else ``"tiers"`` if `p` is given, else None.
+        None: only what `sizes`/`tiers`/`highlight` specify.
+    alpha : float, default 0.05
+        Significance level for `encoding`, `symbols` and the legend labels.
+    mc_method : str, optional
+        Correction method of `pc`, for the legend label (e.g. "fdr_bh").
+    highlight : 2D bool array-like or bool, optional
+        Cells to outline. True: cells with ``pc < alpha`` (or ``p < alpha``).
+    symbols : "auto", bool or "corrected", default "auto"
+        Significance symbols in the cells: ★ where ``pc < alpha``, ☆ where only
+        ``p < alpha`` (without `pc`: ☆ where ``p < alpha``). ``"corrected"``: only ★.
+        ``"auto"``: on with ``encoding="z"`` and p-values; with 30 or more rows or columns only
+        ★ (☆ would be too small to tell apart). Drawn in white on the cell marker.
+    row_groups, col_groups : array-like, optional
+        One group label per row/column. Consecutive rows/columns with the same label form a
+        group: a separator line is drawn between groups and the group label outside the tick
+        labels (e.g. the sets of set-indexed reference maps).
+    cmap : str or Colormap, default "auto"
+        "auto": "RdBu_r" if the colour scale is centred (data on both sides of `center`),
+        else "viridis".
+    vmin, vmax : float, optional
+        Colour limits. Default: symmetric around `center`, or the data range.
+    center : float, "auto" or None, default "auto"
+        Centre of a diverging colour scale. "auto": 0 if the data have both signs, else None
+        (sequential scale).
+    color : color, default "0.35"
+        Cell colour without `data`.
+    nan_color : color, default "0.85"
+        Colour of cells whose `data` value is NaN.
+    background : color or None, default "0.95"
+        Full-size background square behind each cell (helps to read small cells). Only drawn
+        when cells can be smaller than the cell (`sizes`, `tiers` or an `encoding`).
+    shape : {"square", "circle", "diamond"}, default "square"
+        Cell shape without `tiers` (``encoding="z"`` uses "circle").
+    tier_map : dict, optional
+        Tier value -> shape name or (shape name, size factor). Default for
+        ``encoding="tiers"``: squares with factors 1, 0.62 and 0.3; otherwise the shapes
+        square, circle, diamond in order of appearance.
+    area_equal : bool, default True
+        Give the shapes in use equal areas at equal sizes (circles and diamonds scaled to
+        the area of the square). Either way, the largest shape fills the cell at size 1:
+        no marker extends beyond its cell.
+    size_range : (float, float), default (0.3, 1.0)
+        Smallest and largest cell size, as fraction of the cell width.
+    size_limits : (float, float), optional
+        Values mapped to the ends of `size_range` (values outside are clipped). Default:
+        (0, max) for nonnegative `sizes`, else (min, max).
+    size_scale : {"area", "width"}, default "area"
+        Map `sizes` linearly to the cell area (perceptually linear) or to its width.
+    edgecolor : color, default "white"
+        Edge colour of the cells.
+    linewidth : float or "auto", default "auto"
+        Width in points of the white lines between cells and around the markers. "auto":
+        5 % of the cell width (0.8 pt for 0.22-inch cells, 1.4 pt for 0.4-inch cells), at
+        least 0.5 pt. The outline of ☆ is thickened to match.
+    square : bool, default True
+        Square cells (equal aspect).
+    xticklabels, yticklabels : "auto", list or False, default "auto"
+        "auto": DataFrame columns/index, else integer positions. False hides them.
+    xlabel_rotation : float, default 45
+        Rotation of the column labels. Rotated labels end at their column (anchored at the end
+        of the text, centred on the tick).
+    colorbar : bool, default True
+        Draw a colorbar (only with `data`).
+    colorbar_label : str, optional
+        Label beside the colorbar (rotated).
+    cax : matplotlib.axes.Axes, optional
+        Axes for the colorbar. Default: next to the heatmap, 0.15 inches wide, as tall as the
+        heatmap within 1-1.5 inches. The legend goes below it, or into a second column to
+        its right when the heatmap is shorter than colorbar and legend together.
+    legend : bool, default True
+        Draw the legend of sizes, tiers and outlines.
+    size_label, tier_label, highlight_label : str, optional
+        Legend titles/labels. Defaults depend on `encoding`.
+    size_legend_values : list of float, optional
+        Values shown in the size legend. Default: three values across `size_limits`.
+    size_legend_fmt : str or callable, default "{:.2g}"
+        Format of the size legend values (format string, or function value -> label).
+        ``encoding="z"`` labels the top value "≥ 4" by default.
+    cell : float or "auto", default "auto"
+        Cell size in inches when the figure is created (no `ax`). "auto": 0.4 for up to 12
+        rows/columns, smaller for larger matrices (``5 / max(rows, columns)``), at least 0.22
+        (enough for the row labels).
+    figsize : (float, float), optional
+        Figure size when the figure is created; overrides `cell`.
+    fontsize : float, optional
+        Base font size of legend and symbols. Default: rcParams["font.size"].
+    colorbar_kwargs : dict, optional
+        Passed to ``fig.colorbar`` (e.g. ``ticks``, ``extend``, ``format``).
+    highlight_kwargs : dict, optional
+        ``edgecolor`` and ``linewidth`` (points) of the outlines (default "k", 1.0).
+    symbol_kwargs : dict, optional
+        ``fontsize`` and ``color`` of the significance symbols (default: fitted to the cell,
+        white).
+    group_kwargs : dict, optional
+        ``color`` and ``linewidth`` of the separator lines (default "k", 0.8) and
+        ``fontsize``, ``fontweight`` and ``rotation`` (default 0) of the group labels.
+
+    Returns
+    -------
+    HeatmapResult
+        Named tuple ``(fig, ax, collection, cax, legend)``: the cell PolyCollection, the
+        colorbar axes (or None) and the legend offsetbox (or None).
+
+    Examples
+    --------
+    >>> res = heatmap(colocs.T, p=p.T, pc=pc.T, mc_method="fdr_bh",
+    ...               colorbar_label="Spearman's rho")                       # doctest: +SKIP
+    >>> heatmap(corr, mask=np.triu(np.ones(corr.shape, bool)))               # doctest: +SKIP
     """
-    # kwargs
-    legend_colors_kwargs = {} if legend_colors_kwargs is None else dict(legend_colors_kwargs)
-    legend_sizes_kwargs = {} if legend_sizes_kwargs is None else dict(legend_sizes_kwargs)
-    legend_shapes_kwargs = {} if legend_shapes_kwargs is None else dict(legend_shapes_kwargs)
-    
-    # input arrays
-    arrays = [data_colors, data_sizes, data_shapes, annotation, mask]
-    arrays = [arr for arr in arrays if arr is not None]
-    if len(arrays) == 0:
-        raise ValueError("No input arrays provided.")
-    if not all([isinstance(arr, (np.ndarray, pd.DataFrame)) for arr in arrays]):
-        raise ValueError("All input arrays must be 2d arrays or dataframes.")
-    shapes = [arr.shape for arr in arrays]
-    for i in range(len(shapes)):
-        for j in range(i + 1, len(shapes)):
-            if shapes[i] != shapes[j]:
-                raise ValueError("All input arrays must have the same shape.")
-    
-    # x labels
-    autolabels = {"x": False, "y": False}
-    if xtick_labels is None:
-        autolabels["x"] = True
-        for arr in arrays:
-            if isinstance(arr, pd.DataFrame):
-                xtick_labels = arr.columns.to_list()
-                break
-    if xtick_labels is None:
-        xtick_labels = list(range(arrays[0].shape[1]))
-    if len(xtick_labels) != arrays[0].shape[1]:
-        raise ValueError("xtick_labels must have the same length as the number of columns in the input array(s).")
-    xtick_labels = [str(x) for x in xtick_labels]
-        
-    # y labels
-    if ytick_labels is None:
-        autolabels["y"] = True
-        for arr in arrays:
-            if isinstance(arr, pd.DataFrame):
-                ytick_labels = arr.index.to_list()
-                break
-    if ytick_labels is None:
-        ytick_labels = list(range(arrays[0].shape[0]))
-    if len(ytick_labels) != arrays[0].shape[0]:
-        raise ValueError("ytick_labels must have the same length as the number of rows in the input array(s).")
-    ytick_labels = [str(y) for y in ytick_labels]
-    
-    # make indices
-    x_idc = np.arange(len(xtick_labels))
-    y_idc = np.arange(len(ytick_labels))
-    x_idc_2d, y_idc_2d = np.meshgrid(x_idc, y_idc)
-    data_x = x_idc_2d.flatten()
-    data_y = y_idc_2d.flatten()
-    
-    # plotting sizes
-    if data_sizes is not None:
-        data_sizes = np.array(data_sizes).flatten("C")
-        if not np.issubdtype(data_sizes.dtype, np.number):
-            raise ValueError("data_sizes array must be numeric.")
-        data_sizes_input = data_sizes.copy()
-        data_sizes = minmax_scale(data_sizes, size_scale)
-    else:
-        data_sizes = np.ones(len(data_x)) * size_scale[1]
-        
-    # plotting colors
-    if data_colors is not None:
-        data_colors = np.array(data_colors).flatten("C")
-        if not np.issubdtype(data_colors.dtype, np.number):
-            raise ValueError("data_colors array must be numeric.")
-        if symmetric_cmap:
-            vmax = np.nanmax(np.abs(data_colors))
-            vmin = -vmax
-            if cmap in ["auto", None, False]:
-                cmap = "icefire"
-        else:
-            vmin, vmax = np.nanmin(data_colors), np.nanmax(data_colors)
-            if cmap in ["auto", None, False]:
-                cmap = "magma"
-        if isinstance(cmap, str):
-            cmap = mpl.colormaps[cmap]
-    else:
-        data_colors = np.ones((len(data_x)))
-        vmin, vmax = 1, 1
-        cmap = mpl.colors.ListedColormap([color])
-    norm = mpl.colors.Normalize(vmin=vmin, vmax=vmax)   
- 
-    # plotting shapes   
-    if data_shapes is not None:
-        data_shapes = np.array(data_shapes).flatten("C")
-        data_shapes_unique = np.unique(data_shapes)
-        if data_shapes_unique[~pd.isnull(data_shapes_unique)].shape[0] > 3:
-            raise ValueError("For data_shapes, maximally 3 unique values are supported.")
-        if mapping_shapes is None:
-            mapping_shapes = {val: shape for val, shape in zip(data_shapes_unique, ["s", "o", "D"])}
-        if not all([shape in ["circle", "o", "square", "s", "diamond", "D", ""] for shape in mapping_shapes.values()]):
-            raise ValueError("mapping_shapes values must be 'circle'/'o', 'square'/'s', or 'diamond'/'D'")
-        data_shapes = [mapping_shapes[val] if ~pd.isnull(val) else "" for val in data_shapes]
-    else:
-        data_shapes = [shape] * len(data_x)
-        
-    # mask
-    if mask is not None:
-        mask = np.array(mask).flatten("C")
-        if not np.issubdtype(mask.dtype, bool):
-            raise ValueError("mask array must be boolean.")
-    else:
-        mask = [True] * len(data_x)
-    
-    # plot
-    elements = []
-    if linewidth in [0, None, False]:
-        linewidth = 0
-    if spinewidth in [0, None, False]:
-        spinewidth = 0
-    lw = linewidth_from_data_units(linewidth / len(xtick_labels), ax)
-    sw = linewidth_from_data_units(spinewidth / len(xtick_labels), ax)
-    kwargs_base = {
-        "lw": lw,
-        "ec": edgecolor,
-        "joinstyle": "bevel"
-    }
-    for mask, x, y, color, shape, size in zip(mask, data_x, data_y, data_colors, data_shapes, data_sizes):
-        if mask and ~np.isnan(color) and ~np.isnan(size) and shape!="":
-            if shape in ["o", "circle"]:
-                fun = plt.Circle
-                kwargs = {
-                    "xy": (x, y),
-                    "radius": size / 2,
-                    **kwargs_base
-                }
-            elif shape in ["s", "square"]:
-                fun = plt.Rectangle
-                kwargs = {
-                    "xy": (x - size / 2, y - size / 2),
-                    "width": size,
-                    "height": size,
-                    **kwargs_base
-                }
-            elif shape in ["diamond", "D"]:
-                fun = plt.Rectangle
-                size *= 0.7
-                kwargs = {
-                    "xy": (x - size / 2, y - size / 2),
-                    "width": size,
-                    "height": size,
-                    "angle": 45,
-                    "rotation_point": "center",
-                    **kwargs_base
-                }
-            elements.append(fun(**kwargs))
+    from matplotlib.collections import PolyCollection
+    from .utils.utils import _check_kwargs
 
-    collection = PatchCollection(elements, cmap=cmap, norm=norm, match_original=True)
-    if data_colors is not None:
-        collection.set_array(data_colors)
-    ax.add_collection(collection)
-    
-    # padding at the outside of x and y axes
-    xy_lims = 0.5
-    ax.set_xlim(-xy_lims - xy_pad, len(xtick_labels) - xy_lims + xy_pad)
-    ax.set_ylim(len(ytick_labels) - xy_lims + xy_pad, -xy_lims - xy_pad)
-    
-    # spines
-    for spine in ax.spines.values():
-        if spines:
-            spine.set_linewidth(sw)
-            spine.set_color(spinecolor)
+    colorbar_kwargs = {} if colorbar_kwargs is None else dict(colorbar_kwargs)
+    highlight_kwargs = _merge_opts("highlight_kwargs", {"edgecolor": "k", "linewidth": 1.0},
+                                highlight_kwargs)
+    group_kwargs = _merge_opts("group_kwargs", {"color": "k", "linewidth": 0.8, "fontsize": None,
+                                          "fontweight": "normal", "rotation": 0}, group_kwargs)
+    _check_kwargs(lgr, colorbar_kwargs, {"ticks", "extend", "format", "drawedges", "extendfrac",
+                                      "extendrect", "spacing", "boundaries", "values"},
+                  "heatmap() colorbar_kwargs")
+    symbol_kwargs = {} if symbol_kwargs is None else dict(symbol_kwargs)
+    _check_kwargs(lgr, symbol_kwargs, {"fontsize", "color"}, "heatmap() symbol_kwargs")
+    if not (symbols in ("auto", "corrected") or isinstance(symbols, bool)):
+        lgr.critical_raise(f"symbols must be 'auto', True, False or 'corrected', got "
+                           f"{symbols!r}.", ValueError)
+    if encoding not in _HM_ENCODINGS:
+        lgr.critical_raise(f"encoding must be one of {_HM_ENCODINGS}, got {encoding!r}.",
+                           ValueError)
+    if size_scale not in ("area", "width"):
+        lgr.critical_raise(f"size_scale must be 'area' or 'width', got {size_scale!r}.",
+                           ValueError)
+
+    # INPUTS -------------------------------------------------------------------------------------
+    inputs = {"data": data, "sizes": sizes, "tiers": tiers, "mask": mask, "p": p, "pc": pc,
+              "z": z,
+              "highlight": None if isinstance(highlight, bool) else highlight}
+    inputs = {k: v for k, v in inputs.items() if v is not None}
+    if not inputs:
+        lgr.critical_raise("heatmap() needs at least one 2D input (data, sizes, tiers, p, ...).",
+                           ValueError)
+    shapes_in = {k: np.shape(v) for k, v in inputs.items()}
+    if any(len(s) != 2 for s in shapes_in.values()) or len(set(shapes_in.values())) != 1:
+        lgr.critical_raise(f"All heatmap() inputs must be 2D with the same shape, got "
+                           f"{shapes_in}.", ValueError)
+    nr, nc = next(iter(shapes_in.values()))
+    ref = next((v for v in inputs.values() if isinstance(v, pd.DataFrame)), None)
+
+    def _ticklabels(given, axis):
+        n = nc if axis == "x" else nr
+        if given is False or given is None:
+            return None
+        if isinstance(given, str) and given == "auto":
+            if ref is not None:
+                idx = ref.columns if axis == "x" else ref.index
+                return [str(l[0] if isinstance(l, tuple) and len(l) == 1 else l) for l in idx]
+            return [str(i) for i in range(n)]
+        given = [str(l) for l in given]
+        if len(given) != n:
+            lgr.critical_raise(f"{axis}ticklabels needs {n} labels, got {len(given)}.",
+                               ValueError)
+        return given
+    xlabels, ylabels = _ticklabels(xticklabels, "x"), _ticklabels(yticklabels, "y")
+
+    def _flat(arr, dtype=float):
+        return np.asarray(arr, dtype=dtype).ravel()
+
+    n = nr * nc
+    yy, xx = np.mgrid[0:nr, 0:nc]
+    xx, yy = xx.ravel().astype(float), yy.ravel().astype(float)
+    keep = np.ones(n, bool) if mask is None else ~_flat(mask, bool)
+    p_flat = None if p is None else _flat(p)
+    pc_flat = None if pc is None else _flat(pc)
+    sig_flat = pc_flat if pc_flat is not None else p_flat
+    fontsize = fontsize or mpl.font_manager.FontProperties(
+        size=mpl.rcParams["font.size"]).get_size_in_points()
+    sig_name = _p_label(mc_method) if pc_flat is not None else r"$p$"
+
+    # ENCODING PRESETS ---------------------------------------------------------------------------
+    if encoding == "auto":
+        encoding = "z" if z is not None else ("tiers" if p is not None else None)
+    no_marker = np.zeros(n, bool)   # cells drawn as background only (no null distribution)
+    if encoding == "tiers" and tiers is None:
+        if p_flat is None:
+            lgr.critical_raise("encoding='tiers' needs p (and optionally pc).", ValueError)
+        lab_c = f"{_p_label(mc_method)} < {alpha:g}"
+        lab_u = f"$p$ < {alpha:g}" + (" (uncorr.)" if pc_flat is not None else "")
+        lab_n = "n.s."
+        t = np.full(n, lab_n, object)
+        t[p_flat < alpha] = lab_u
+        if pc_flat is not None:
+            t[pc_flat < alpha] = lab_c
+        tiers = t.reshape(nr, nc)
+        if tier_map is None:
+            tier_map = ({lab_c: ("square", 1.0)} if pc_flat is not None else {}) | \
+                       {lab_u: ("square", 1.0 if pc_flat is None else 0.62),
+                        lab_n: ("square", 0.3)}
+        tier_label = "Significance" if tier_label is None else tier_label
+    elif encoding == "z":
+        if sizes is None:
+            if z is None:
+                lgr.critical_raise("encoding='z' needs z (null-normalized colocalizations).",
+                                   ValueError)
+            sizes = np.abs(np.asarray(z, float))
+            no_marker = ~np.isfinite(_flat(sizes))
+            size_limits = (0, 4) if size_limits is None else size_limits
+            size_label = r"$|Z|$ vs. null" if size_label is None else size_label
+            size_legend_values = [1, 2, 3, 4] if size_legend_values is None \
+                else size_legend_values
+            size_legend_fmt = ((lambda v, top=size_limits[1]: f"≥ {v:.0f}" if v >= top
+                                else f"{v:.0f}") if size_legend_fmt == "{:.2g}"
+                               else size_legend_fmt)
+            size_range = (0.12, 1.0) if size_range == (0.3, 1.0) else size_range
+        shape = "circle" if shape == "square" else shape
+    if symbols == "auto":
+        symbols = encoding == "z" and sig_flat is not None
+        if symbols and max(nr, nc) >= 30:
+            symbols = "corrected"
+            lgr.info(f"heatmap(): {nr} x {nc} cells - only ★ (corrected p < {alpha:g}) is "
+                     "drawn; pass symbols=True for ☆ as well.")
+    if symbols and sig_flat is None:
+        lgr.critical_raise("symbols needs p (and optionally pc).", ValueError)
+    if highlight is True:
+        if sig_flat is None:
+            lgr.critical_raise("highlight=True needs p or pc.", ValueError)
+        highlight = (sig_flat < alpha).reshape(nr, nc)
+        if highlight_label is None:
+            highlight_label = f"{sig_name} < {alpha:g}"
+    elif highlight is False:
+        highlight = None
+
+    # FIGURE -------------------------------------------------------------------------------------
+    if isinstance(cell, str) and cell == "auto":
+        cell = float(np.clip(5 / max(nr, nc), _HM_CELL_RANGE[0], _HM_CELL_RANGE[1]))
+    if ax is None:
+        if figsize is None:
+            left, bottom, right, top = 2.5, 1.8, 1.8, 0.4
+            figsize = (left + nc * cell + right, bottom + nr * cell + top)
+            fig = plt.figure(figsize=figsize)
+            ax = fig.add_axes((left / figsize[0], bottom / figsize[1],
+                               nc * cell / figsize[0], nr * cell / figsize[1]))
         else:
-            spine.set_visible(False)
-            
-    # labels
-    ax.set_xticks(x_idc, xtick_labels, rotation=45, ha="right", va="center", rotation_mode="anchor")
-    ax.set_yticks(y_idc, ytick_labels)
-    if autolabels["x"]:
-        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-    if autolabels["y"] and len(ytick_labels) > 5:
-        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-    
-    # layout
+            fig, ax = plt.subplots(figsize=figsize, layout="constrained")
+    fig = ax.figure
+
+    # COLOURS ------------------------------------------------------------------------------------
+    norm = cmap_obj = None
+    if data is not None:
+        cvals = _flat(data)
+        finite = cvals[np.isfinite(cvals) & keep]
+        if center == "auto":
+            center = 0 if (finite.size and finite.min() < 0 < finite.max()) else None
+        if center is not None:
+            lim = np.nanmax(np.abs(finite - center)) if finite.size else 1.0
+            lim = lim if lim > 0 else 1.0
+            vmin = center - lim if vmin is None else vmin
+            vmax = center + lim if vmax is None else vmax
+            cmap = "RdBu_r" if cmap == "auto" else cmap
+        else:
+            vmin = (finite.min() if finite.size else 0) if vmin is None else vmin
+            vmax = (finite.max() if finite.size else 1) if vmax is None else vmax
+            cmap = "viridis" if cmap == "auto" else cmap
+        cmap_obj = mpl.colormaps[cmap] if isinstance(cmap, str) else cmap
+        norm = mpl.colors.Normalize(vmin, vmax)
+        facecolors = cmap_obj(norm(cvals))
+        facecolors[~np.isfinite(cvals)] = mpl.colors.to_rgba(nan_color)
+    else:
+        cvals = None
+        facecolors = np.tile(mpl.colors.to_rgba(color), (n, 1))
+
+    # SIZES --------------------------------------------------------------------------------------
+    def _value_to_size(v):
+        f = np.clip((np.asarray(v, float) - size_limits[0])
+                    / ((size_limits[1] - size_limits[0]) or 1.0), 0, 1)
+        if size_scale == "area":
+            a0, a1 = size_range[0] ** 2, size_range[1] ** 2
+            return np.sqrt(a0 + f * (a1 - a0))
+        return size_range[0] + f * (size_range[1] - size_range[0])
+
+    if sizes is not None:
+        svals = _flat(sizes)
+        finite = svals[np.isfinite(svals) & keep]
+        if size_limits is None:
+            lo = 0.0 if (finite.size == 0 or finite.min() >= 0) else finite.min()
+            size_limits = (lo, finite.max() if finite.size else 1.0)
+        cell_size = _value_to_size(svals)
+        cell_size[~np.isfinite(svals)] = size_range[0]
+    else:
+        cell_size = np.full(n, 1.0)
+
+    # SHAPES / TIERS -----------------------------------------------------------------------------
+    if tiers is not None:
+        tvals = np.asarray(tiers, object).ravel()
+        if tier_map is None:
+            uniq = [u for u in pd.unique(tvals) if not pd.isnull(u)]
+            if len(uniq) > len(_HM_UNIT):
+                lgr.critical_raise(f"tiers has {len(uniq)} values; pass a tier_map for more "
+                                   f"than {len(_HM_UNIT)}.", ValueError)
+            tier_map = dict(zip(uniq, _HM_UNIT))
+        missing = [u for u in pd.unique(tvals) if not pd.isnull(u) and u not in tier_map]
+        if missing:
+            lgr.critical_raise(f"tier_map has no entry for tier value(s) {missing}.", KeyError)
+        tier_map = {k: (v if isinstance(v, tuple) else (v, 1.0)) for k, v in tier_map.items()}
+        cell_shape = np.empty(n, object)
+        for i, v in enumerate(tvals):
+            shp, fac = (None, 1.0) if pd.isnull(v) else tier_map[v]
+            cell_shape[i] = _hm_shape(shp) if shp else None
+            cell_size[i] *= fac
+    else:
+        cell_shape = np.full(n, _hm_shape(shape), object)
+    shown = keep & np.array([s is not None for s in cell_shape])   # not masked / hidden tier
+    afac = _hm_area_factors(area_equal, {s for s in cell_shape[shown] if s is not None}
+                            or {_hm_shape(shape)})
+    draw = shown & ~no_marker                                       # cells with a marker
+    small_cells = sizes is not None or tiers is not None
+
+    # DRAW ---------------------------------------------------------------------------------------
+    lw0 = 0.6 if isinstance(linewidth, str) else linewidth     # "auto": set below
+    bg_collection = None
+    if background and small_cells:
+        bg_collection = PolyCollection(
+            _hm_verts(xx[keep], yy[keep], np.ones(keep.sum()), "square", 1.0),
+            facecolors=background, edgecolors=edgecolor, linewidths=lw0, zorder=0)
+        ax.add_collection(bg_collection)
+    verts, fcs = [], []
+    for shp in _HM_UNIT:
+        sel = draw & (cell_shape == shp)
+        if sel.any():
+            verts.extend(_hm_verts(xx[sel], yy[sel], cell_size[sel], shp, afac[shp]))
+            fcs.append(facecolors[sel])
+    collection = PolyCollection(verts, facecolors=np.concatenate(fcs) if fcs else "none",
+                                edgecolors=edgecolor, linewidths=lw0, zorder=1)
+    ax.add_collection(collection)
+
+    if highlight is not None:
+        hsel = draw & _flat(highlight, bool)
+        hverts = []
+        for shp in _HM_UNIT:
+            sel = hsel & (cell_shape == shp)
+            if sel.any():
+                hverts.extend(_hm_verts(xx[sel], yy[sel], cell_size[sel], shp, afac[shp]))
+        ax.add_collection(PolyCollection(hverts, facecolors="none", zorder=2,
+                                         edgecolors=highlight_kwargs["edgecolor"],
+                                         linewidths=highlight_kwargs["linewidth"]))
+
+    # AXES ---------------------------------------------------------------------------------------
+    ax.set_xlim(-0.5, nc - 0.5)
+    ax.set_ylim(nr - 0.5, -0.5)
     if square:
         ax.set_aspect("equal")
-        
-    # legends
-    # colors
-    if legend_colors and np.unique(data_colors).shape[0] > 1:
-        if "cax" in legend_colors_kwargs:
-            cax = legend_colors_kwargs.pop("cax")
-        else:
-            cax = ax.inset_axes((0, 1.1, 1/3, 0.05) if legend_orientation == "horizontal" else (1.05, 2/3, 0.05, 1/3))   
-        legend_colors_kwargs = {
-            "label": "Colors",
-            "orientation": legend_orientation,
-            "cax": cax
-        } | legend_colors_kwargs
-        plt.colorbar(collection, **legend_colors_kwargs)
-    # sizes
-    if legend_sizes and np.unique(data_sizes).shape[0] > 1:
-        legend_sizes_kwargs = {
-            "title": "Sizes",
-            "labelspacing": 1,
-            "bbox_to_anchor": (0.5, 1.05) if legend_orientation == "horizontal" else (1.03, 0.45),
-            "ncol": 2 if legend_orientation == "horizontal" else 1,
-            "loc": "lower center" if legend_orientation == "horizontal" else "center left",
-            "fmt": ".2f"
-        } | legend_sizes_kwargs
-        fmt = legend_sizes_kwargs.pop('fmt')
-        handles = []
-        for size, size_label in zip(np.linspace(data_sizes.min(), data_sizes.max(), 5),
-                                    np.linspace(data_sizes_input.min(), data_sizes_input.max(), 5)):
-            handles.append(
-                mpl.lines.Line2D(
-                    [0], [0], 
-                    color=(0,0,0,0), 
-                    marker="s", 
-                    markerfacecolor="k", 
-                    markeredgewidth=0.5,
-                    markeredgecolor="w",
-                    markersize=linewidth_from_data_units(size, ax),
-                    label=f"{size_label:{fmt}}"
-                )
-            )
-        lax = ax.inset_axes((0,0,1,1))
-        lax.axis("off")
-        lax.legend(handles=handles, **legend_sizes_kwargs)
-    # shapes
-    if legend_shapes and np.unique(data_shapes).shape[0] > 1:
-        legend_shapes_kwargs = {
-            "title": "Shapes",
-            "labelspacing": 1,
-            "bbox_to_anchor": (0.5 + 0.33, 1.05) if legend_orientation == "horizontal" else (1.03, 0),
-            "loc": "lower center" if legend_orientation == "horizontal" else "lower left",
-        } | legend_shapes_kwargs
-        handles = []
-        for val, shape in mapping_shapes.items():
-            handles.append(
-                mpl.lines.Line2D(
-                    [0], [0], 
-                    color=(0,0,0,0), 
-                    marker=shape, 
-                    markerfacecolor="k", 
-                    markeredgewidth=0.5,
-                    markeredgecolor="w",
-                    markersize=linewidth_from_data_units(0.5 if shape in ["D", "diamond"] else 0.7, ax),
-                    label=val
-                )
-            )
-        lax = ax.inset_axes((0,0,1,1))
-        lax.axis("off")
-        lax.legend(handles=handles, **legend_shapes_kwargs)
-        
-    return ax, collection
+    if xlabels is None:
+        ax.set_xticks([])
+    else:
+        # rotated labels end at their tick (anchored at the text end, centred on the tick)
+        rot = xlabel_rotation % 180
+        ax.set_xticks(np.arange(nc), xlabels, rotation=xlabel_rotation,
+                      ha="center" if rot == 0 else "right",
+                      va="top" if rot == 0 else "center",
+                      rotation_mode="default" if rot == 0 else "anchor")
+    if ylabels is None:
+        ax.set_yticks([])
+    else:
+        ax.set_yticks(np.arange(nr), ylabels)
+    ax.tick_params(length=0, pad=2)
+    _layout.style_axes(ax, fontsize)
+    if xlabels is not None and xlabel_rotation % 180:
+        ax.tick_params(axis="x", pad=5)     # rotated labels: a little more room to the panel
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    if isinstance(linewidth, str):
+        if linewidth != "auto":
+            lgr.critical_raise(f"linewidth must be a number or 'auto', got {linewidth!r}.",
+                               ValueError)
+        linewidth = max(_hm_cell_points(ax) * _HM_LINE_FRAC, 0.5)
+        for c in (bg_collection, collection):
+            if c is not None:
+                c.set_linewidth(linewidth)
+    # significance symbols: ★ corrected, ☆ uncorrected only (as print_significance)
+    sym = np.full(n, "", object)
+    if symbols:
+        has_pc = pc_flat is not None
+        if has_pc:
+            sym[pc_flat < alpha] = _HM_SYMBOLS[1]
+        if symbols != "corrected":
+            sym[(p_flat < alpha) & (sym == "")] = _HM_SYMBOLS[0]
+        sym[~shown] = ""
+
+    # symbols in the cell centre: white (on the marker colour; the legend shows them on grey)
+    if symbols:
+        skw = {"fontsize": _hm_symbol_size(ax, fontsize), "color": "w"} \
+            | symbol_kwargs
+        hollow = _hm_hollow_effect(skw["fontsize"], skw["color"])
+        for i in np.flatnonzero(sym != ""):
+            ax.annotate(sym[i], (xx[i], yy[i]), xytext=(0, _HM_STAR_LIFT * skw["fontsize"]),
+                        textcoords="offset points", zorder=3, ha="center",
+                        va="center_baseline", annotation_clip=False,
+                        path_effects=hollow if sym[i] == _HM_SYMBOLS[0] else None, **skw)
+
+    gline = {"color": group_kwargs["color"], "linewidth": group_kwargs["linewidth"]}
+    glabel = {"fontsize": group_kwargs["fontsize"] or fontsize,
+              "fontweight": group_kwargs["fontweight"], "rotation": group_kwargs["rotation"]}
+    if col_groups is not None:
+        _hm_draw_groups(ax, _hm_groups(col_groups, nc, "col_groups"), "x", gline, glabel)
+    if row_groups is not None:
+        _hm_draw_groups(ax, _hm_groups(row_groups, nr, "row_groups"), "y", gline, glabel)
+
+    # LEGENDS ------------------------------------------------------------------------------------
+    # shared layout (core.plot_layout): colorbar right of the heatmap, the legend below it, or a
+    # second column when it would reach below the column labels
+    sections = []
+    if legend and tiers is not None:
+        rows = [(_hm_handle(ax, shp, fac, factor=afac[shp]), str(v))
+                for v, (shp, fac) in tier_map.items() if shp]
+        sections.append((tier_label or "", rows, False))
+    if legend and sizes is not None:
+        vals = size_legend_values
+        if vals is None:
+            vals = np.linspace(*size_limits, 4)[1:]
+        hshape = _hm_shape(shape) if tiers is None else "circle"
+        rows = [(_hm_handle(ax, hshape, float(_value_to_size(v)), factor=afac[hshape]),
+                 size_legend_fmt(v) if callable(size_legend_fmt) else size_legend_fmt.format(v))
+                for v in vals]
+        sections.append((size_label or "", rows, True))
+    if legend and symbols:
+        # legend: at most 1.2x the font size (the rows follow the text, not the cells)
+        ssize = min(symbol_kwargs.get("fontsize", _hm_symbol_size(ax, fontsize)), fontsize * 1.2)
+        srows = _layout.significance_rows(pc_flat is not None, symbols != "corrected",
+                                          pc_flat is not None, mc_method, alpha)
+        sections.append(("Significance", [
+            (_hm_handle(ax, "circle", 1.0, facecolor=symbol_kwargs.get("color", "w"),
+                        symbol=s, symbol_size=ssize), lab)
+            for s, lab in srows], False))
+    if legend and highlight is not None and highlight_label:
+        hshape = _hm_shape(shape) if tiers is None else "square"
+        sections.append(("", [(_hm_handle(ax, hshape, 1.0, facecolor=background or "0.85",
+                                          edgecolor=highlight_kwargs["edgecolor"],
+                                          linewidth=highlight_kwargs["linewidth"],
+                                          factor=afac[hshape]), highlight_label)], False))
+    show_cbar = colorbar and cvals is not None
+    cax, leg = _layout.side_legend(
+        ax, sections, fontsize, cmap=cmap_obj if show_cbar else None, norm=norm,
+        colorbar_label=colorbar_label, colorbar_kwargs=colorbar_kwargs, cax=cax,
+        label_band=xlabels is not None)
+
+    return HeatmapResult(fig, ax, collection, cax, leg)
+
 
 def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", replace_nan=0,
               template_kwargs=None, parcellation_kwargs=None,
