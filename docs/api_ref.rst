@@ -90,7 +90,6 @@ API Reference
    :template: function.rst
    :toctree: generated/
 
-   rank_array
    rank1d
    rank2d
    corr

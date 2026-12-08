@@ -63,13 +63,13 @@ There is currently no dedicated toolbox paper for ``NiSpace``; a preprint is exp
 Installation
 ------------
 
-You can install the latest release of ``NiSpace`` (`0.1.0b2 <https://github.com/LeonDLotter/NiSpace/releases>`__, a beta version) in a Python 3.9+ environment (recommended: Python 3.12; 0.1.0b2 is the last version for Python 3.9 and 3.10, the development version and later releases need Python 3.11+) via command line using pip:
+You can install the latest release of ``NiSpace`` (`0.1.0b3 <https://github.com/LeonDLotter/NiSpace/releases>`__, a beta version) in a Python 3.11+ environment (recommended: Python 3.12; for Python 3.9 and 3.10, use 0.1.0b2) via command line using pip:
 
 .. code-block:: bash
 
-   pip install git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b2
+   pip install git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b3
 
-The development version (``@dev`` instead of ``@v0.1.0b2``) has the newest changes, but its behaviour can change without a release.
+The development version (``@dev`` instead of ``@v0.1.0b3``) has the newest changes, but its behaviour can change without a release.
 For reproducibility, note the installed version (``nispace.__version__``), or install a specific commit:
 
 .. code-block:: bash
@@ -82,7 +82,7 @@ Install optional dependencies directly with:
 
 .. code-block:: bash
 
-   pip install "nispace[opt] @ git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b2"
+   pip install "nispace[opt] @ git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b3"
 
 
 Use & Attribution of third-party data

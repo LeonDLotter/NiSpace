@@ -11,7 +11,7 @@ Installation
 Requirements
 ------------
 
-``NiSpace`` requires Python 3.11+ (the development version and later releases; 0.1.0b2, the last version for Python 3.9 and 3.10, runs on 3.9+). Our tests run on Python 3.11 to 3.14; we recommend Python 3.12. We recommend installation in a dedicated environment (e.g., via `Mamba <https://mamba.readthedocs.io/en/latest/>`_).  
+``NiSpace`` requires Python 3.11+ (0.1.0b2, the last version for Python 3.9 and 3.10, runs on 3.9+). Our tests run on Python 3.11 to 3.14; we recommend Python 3.12. We recommend installation in a dedicated environment (e.g., via `Mamba <https://mamba.readthedocs.io/en/latest/>`_).  
 The imaging space transformations (:mod:`nispace.transform`: MNI ↔ MNI, MNI → fsLR / fsaverage, surface ↔ surface) run in pure Python on templates that NiSpace hosts and hash-checks; `Connectome Workbench <https://www.humanconnectome.org/software/connectome-workbench>`_ is not required.
 `neuromaps <https://github.com/netneurolab/neuromaps>`_ is still installed as a dependency (e.g., for null models and image loading).
 Workbench is only needed to run the optional validation tests against ``wb_command`` (``tests/integration/test_transform_surface_real.py``).
@@ -22,11 +22,11 @@ Workbench is only needed to run the optional validation tests against ``wb_comma
 Installation via pip from GitHub
 --------------------------------
 
-The latest release (`0.1.0b2 <https://github.com/LeonDLotter/NiSpace/releases>`__, a beta version) is most conveniently installed from GitHub using pip:
+The latest release (`0.1.0b3 <https://github.com/LeonDLotter/NiSpace/releases>`__, a beta version) is most conveniently installed from GitHub using pip:
 
 .. code-block:: bash
 
-   pip install git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b2
+   pip install git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b3
 
 The development version has the newest changes, but its behaviour can change without a release:
 
@@ -45,7 +45,7 @@ However, to avoid this, you can install them directly with the other dependencie
 
 .. code-block:: bash
 
-   pip install "nispace[opt] @ git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b2"
+   pip install "nispace[opt] @ git+https://github.com/LeonDLotter/NiSpace.git@v0.1.0b3"
 
 All non-default null models will be kept as optional dependencies.
 The default null models are installed with NiSpace: Cornblath spin tests (via neuromaps) for cortical surface parcellations, and Moran spectral randomization for all other parcellations. The Moran code was copied from `BrainSpace <https://github.com/MICA-MNI/BrainSpace/blob/master/brainspace/null_models/moran.py>`_ and integrated into NiSpace to avoid BrainSpace and vtk as dependencies.

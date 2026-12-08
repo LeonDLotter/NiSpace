@@ -1180,6 +1180,19 @@ def test_init_rejects_unknown_kwargs(kwarg):
         NiSpace(x=pd.DataFrame(np.zeros((1, 3))), **{kwarg: False})
 
 
+@pytest.mark.parametrize("kwarg", ["Y_labels", "X_labels"])
+def test_plot_label_aliases_removed(synthetic_nispace, kwarg):
+    # former silent aliases of Y_maps / X_maps, removed in 0.1.0
+    with pytest.raises(TypeError, match=kwarg):
+        synthetic_nispace.plot(show=False, **{kwarg: "x"})
+
+
+def test_rank_array_alias_removed():
+    # former alias of rank1d, removed in 0.1.0
+    import nispace.stats.coloc as coloc
+    assert hasattr(coloc, "rank1d") and not hasattr(coloc, "rank_array")
+
+
 def test_get_colocalizations_get_nulls_renamed(synthetic_nispace):
     # renamed to return_nulls in 0.1.0 (return_* = adds to the returned output)
     with pytest.raises(TypeError, match="get_nulls"):

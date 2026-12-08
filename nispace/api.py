@@ -5529,7 +5529,6 @@ class NiSpace:
              method=None, stats=None,
              X_reduction=None, Y_transform=None,
              xsea=None,
-             Y_labels=None, X_labels=None,
              Y_maps=None, X_maps=None,
              values="coloc", mc_method=None,
              plot_nulls=True, annot_p=True, permute_what=None, maps_method=None,
@@ -5608,8 +5607,7 @@ class NiSpace:
             found for ``method``.
         Y_maps, X_maps : str or list of str, optional
             Restrict the plot to matching Y/X map labels (exact or substring
-            match). ``Y_labels``/``X_labels`` are accepted as legacy aliases
-            (used only if the corresponding ``_maps`` argument is not given).
+            match).
         values : {"coloc", "z", "p"}, default "coloc"
             What to plot: the raw observed statistic (via
             :meth:`get_colocalizations`), the null-normalized z-score (via
@@ -5711,8 +5709,7 @@ class NiSpace:
                             "only apply to kind='categorical' and have no effect here.")
             return self._plot_correlation(
                 method=method, X_reduction=X_reduction, Y_transform=Y_transform,
-                Y_maps=Y_maps if Y_maps is not None else Y_labels,
-                X_maps=X_maps if X_maps is not None else X_labels,
+                Y_maps=Y_maps, X_maps=X_maps,
                 permute_what=permute_what, mc_method=mc_method, annot_p=annot_p, title=title,
                 fig=fig, ax=ax, figsize=figsize, show=show, plot_kwargs=plot_kwargs,
                 maps_method=maps_method)
@@ -5870,12 +5867,6 @@ class NiSpace:
                 )
             # nulls_dict already has {"within_pair": (1, n_perm)} from get_colocalizations
             # if user passed custom nulls_dict, leave it as-is
-
-        # Y_labels / X_labels are legacy aliases for Y_maps / X_maps
-        if Y_labels is not None and Y_maps is None:
-            Y_maps = Y_labels
-        if X_labels is not None and X_maps is None:
-            X_maps = X_labels
 
         # restrict to given y maps
         keep_y = keep_x = None
