@@ -11,9 +11,15 @@ Run all example notebooks:
 Run both:
     python docs/run_notebooks.py
 
+Run one group (intro, examples, bench), or only the notebooks whose file name contains a text:
+    python docs/run_notebooks.py bench
+    python docs/run_notebooks.py bench bench1-1
+    python docs/run_notebooks.py intro intro05
+
 Options:
     --kernel KERNEL   Jupyter kernel name (default: from notebook metadata)
-    --timeout SECS    Cell execution timeout in seconds (default: 1200)
+    --timeout SECS    Cell execution timeout in seconds; -1: none
+                      (default: 1200; bench: none)
     --force           Continue after a notebook failure and report all results at the end
 """
 
@@ -55,7 +61,10 @@ DOCS_DIR = Path(__file__).parent
 NB_DIRS = {
     "intro":    DOCS_DIR / "nb_introduction",
     "examples": DOCS_DIR / "nb_examples",
+    "bench":    DOCS_DIR / "nb_benchmarks",
 }
+# cell timeout in seconds; -1 = none (benchmark simulations run for hours)
+DEFAULT_TIMEOUT = {"intro": 1200, "examples": 1200, "bench": -1}
 
 
 @dataclass
@@ -153,47 +162,67 @@ def _run_all(notebooks: List[Path], kernel: Optional[str],
     return failures
 
 
-def run_intro_notebooks(kernel: Optional[str] = None, timeout: int = 1200,
-                        force: bool = False) -> int:
-    """Execute all intro notebooks in docs/nb_introduction/. Returns number of failures."""
-    nb_dir = NB_DIRS["intro"]
+def run_notebooks(group: str, match: Optional[str] = None, kernel: Optional[str] = None,
+                  timeout: Optional[int] = None, force: bool = False) -> int:
+    """Execute the notebooks of one group ("intro", "examples", "bench"), optionally only those
+    whose file name contains ``match``. Returns the number of failures."""
+    nb_dir = NB_DIRS[group]
     notebooks = sorted(nb_dir.glob("*.ipynb"))
-    if not notebooks:
-        print(f"No notebooks found in {nb_dir}")
-        return 0
-    print(f"Running {len(notebooks)} intro notebook(s):")
-    return _run_all(notebooks, kernel, timeout, force)
-
-
-def run_example_notebooks(kernel: Optional[str] = None, timeout: int = 1200,
-                           force: bool = False) -> int:
-    """Execute all example notebooks in docs/nb_examples/. Returns number of failures."""
-    nb_dir = NB_DIRS["examples"]
-    notebooks = sorted(nb_dir.glob("*.ipynb"))
-    if not notebooks:
+    if match is not None:
+        notebooks = [nb for nb in notebooks if match in nb.name]
+        if not notebooks:
+            print(f"No {group} notebook matches '{match}' in {nb_dir}.")
+            return 1
+    elif not notebooks:
         print(f"No notebooks found in {nb_dir} — nothing to run.")
         return 0
-    print(f"Running {len(notebooks)} example notebook(s):")
+    if timeout is None:
+        timeout = DEFAULT_TIMEOUT[group]
+    print(f"Running {len(notebooks)} {group} notebook(s)"
+          f"{'' if timeout > 0 else ' without cell timeout'}:")
     return _run_all(notebooks, kernel, timeout, force)
+
+
+def run_intro_notebooks(kernel: Optional[str] = None, timeout: Optional[int] = None,
+                        force: bool = False) -> int:
+    """Execute all intro notebooks in docs/nb_introduction/. Returns number of failures."""
+    return run_notebooks("intro", kernel=kernel, timeout=timeout, force=force)
+
+
+def run_example_notebooks(kernel: Optional[str] = None, timeout: Optional[int] = None,
+                          force: bool = False) -> int:
+    """Execute all example notebooks in docs/nb_examples/. Returns number of failures."""
+    return run_notebooks("examples", kernel=kernel, timeout=timeout, force=force)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Execute NiSpace documentation notebooks.")
+    parser.add_argument("group", nargs="?", choices=list(NB_DIRS),
+                        help="Notebook group; without it (and without --intro/--examples): "
+                             "intro + examples")
+    parser.add_argument("match", nargs="?", default=None,
+                        help="Run only notebooks whose file name contains this text")
     parser.add_argument("--intro",    action="store_true", help="Run intro notebooks")
     parser.add_argument("--examples", action="store_true", help="Run example notebooks")
     parser.add_argument("--kernel",   default=None, help="Jupyter kernel name")
-    parser.add_argument("--timeout",  default=1200, type=int, help="Cell timeout in seconds")
+    parser.add_argument("--timeout",  default=None, type=int,
+                        help="Cell timeout in seconds; -1: none (default: 1200, bench: none)")
     parser.add_argument("--force",    action="store_true",
                         help="Continue after failures; print full report at the end")
     args = parser.parse_args()
 
-    run_intro    = args.intro or not (args.intro or args.examples)
-    run_examples = args.examples or not (args.intro or args.examples)
+    if args.group is not None:
+        if args.intro or args.examples:
+            parser.error("give either a group or --intro/--examples, not both")
+        groups = [args.group]
+    else:
+        if args.match is not None:
+            parser.error("a name match needs a group, e.g. 'bench bench1-1'")
+        groups = [g for g, flag in (("intro", args.intro), ("examples", args.examples)) if flag] \
+            or ["intro", "examples"]
 
     total_failures = 0
-    if run_intro:
-        total_failures += run_intro_notebooks(args.kernel, args.timeout, args.force)
-    if run_examples:
-        total_failures += run_example_notebooks(args.kernel, args.timeout, args.force)
+    for group in groups:
+        total_failures += run_notebooks(group, args.match, args.kernel, args.timeout, args.force)
 
     sys.exit(1 if total_failures else 0)
