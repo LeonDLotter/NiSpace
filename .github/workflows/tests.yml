@@ -5,6 +5,7 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  workflow_dispatch:  # manual runs, e.g. the integration tests on another branch
 
 jobs:
   pytest:
@@ -35,6 +36,53 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml
+          flags: unit
+          fail_ci_if_error: false
+
+  pytest-integration:
+    # tests/integration/: real reference data, parcellations and templates, downloaded from the
+    # data repository at the pinned DATA_REPO_COMMIT. Not on pull requests (downloads, run time).
+    # Codecov merges this report with the unit report of the same commit; carryforward
+    # (codecov.yml) keeps the last integration report for commits where this job did not run.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package with test and optional extras
+        run: pip install -e ".[test,opt]"
+
+      - name: Read the pinned data commit
+        id: data
+        run: echo "commit=$(python -c 'from nispace.config import DATA_REPO_COMMIT; print(DATA_REPO_COMMIT)')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the NiSpace data directory
+        # one cache per data commit: a new pin starts a fresh cache
+        uses: actions/cache@v6
+        with:
+          path: ~/nispace-data
+          key: nispace-data-${{ steps.data.outputs.commit }}
+
+      - name: Fetch the default template
+        # tests/integration/conftest.py skips the session if the data directory has no template
+        run: python -c "from nispace.datasets import fetch_template; fetch_template(verbose=False)"
+
+      - name: Run integration tests with coverage
+        # serial: ~3 min with an empty cache (130 MB of data), and several workers on real
+        # data would add memory load for little gain
+        run: pytest -m integration tests/integration --cov=nispace --cov-report=xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage.xml
+          flags: integration
           fail_ci_if_error: false
 
   pytest-lowest:

@@ -1,7 +1,7 @@
 """Smoke tests for the pure, local-file (no network) helpers in
 utils/utils_datasets.py -- hash calculation, file-extension parsing, and
-the nifti/gifti dtype-compression helpers. The network/data-repo-dependent
-functions in this module (download*, get_file, sync_osf, _check_hash
+the nifti/gifti dtype-compression helpers -- and download()'s file handling
+with a fake HTTP response. Real downloads (get_file, sync_osf, _check_hash
 against the real hash_lib) are out of scope for the unit tier; see
 tests/integration/ for real fetch_* coverage instead.
 """
@@ -12,9 +12,10 @@ import numpy as np
 import nibabel as nib
 import pytest
 
+from nispace.utils import utils_datasets
 from nispace.utils.utils_datasets import (
     calculate_md5_hash, calculate_sha256_hash, _get_file_ext,
-    _compress_nifti, _compress_gifti,
+    _compress_nifti, _compress_gifti, download,
 )
 
 
@@ -76,3 +77,64 @@ def test_compress_nifti_dtype_param_shrinks_stored_dtype(tmp_path, rng):
     loaded = nib.load(str(dst))
     np.testing.assert_allclose(loaded.get_fdata(), arr, atol=1e-5)
     assert loaded.get_data_dtype() == np.float32
+
+
+# ── download: written to a temporary file, moved into place only when complete ──
+
+class _FakeResponse:
+    def __init__(self, chunks, fail_after=None):
+        self.chunks = chunks
+        self.fail_after = fail_after
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, chunk_size):
+        for i, chunk in enumerate(self.chunks):
+            if self.fail_after is not None and i == self.fail_after:
+                raise ConnectionError("connection lost")
+            yield chunk
+
+
+def _fake_get(response):
+    return lambda url, headers=None, stream=True: response
+
+
+def test_download_writes_complete_file_without_leftovers(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils_datasets.requests, "get",
+                        _fake_get(_FakeResponse([b"abc", b"def"])))
+    out = download("https://example.org/map.nii.gz", tmp_path / "map.nii.gz")
+    assert out == tmp_path / "map.nii.gz"
+    assert out.read_bytes() == b"abcdef"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["map.nii.gz"]
+
+
+def test_download_interrupted_leaves_no_partial_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils_datasets.requests, "get",
+                        _fake_get(_FakeResponse([b"abc", b"def"], fail_after=1)))
+    with pytest.raises(ConnectionError):
+        download("https://example.org/map.nii.gz", tmp_path / "map.nii.gz")
+    # before, the first chunk stayed at the final path and looked like a cached file
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_interrupted_keeps_existing_file(tmp_path, monkeypatch):
+    # an update (new data commit) that fails must not destroy the old cached file
+    target = tmp_path / "map.nii.gz"
+    target.write_bytes(b"old")
+    monkeypatch.setattr(utils_datasets.requests, "get",
+                        _fake_get(_FakeResponse([b"new", b"data"], fail_after=1)))
+    with pytest.raises(ConnectionError):
+        download("https://example.org/map.nii.gz", target)
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_download_file_permissions_follow_umask(tmp_path, monkeypatch):
+    # the temporary file must not make the cached file private (mkstemp would give 0600)
+    import os
+    monkeypatch.setattr(utils_datasets.requests, "get", _fake_get(_FakeResponse([b"x"])))
+    reference = tmp_path / "reference"
+    reference.write_bytes(b"x")
+    out = download("https://example.org/map.nii.gz", tmp_path / "map.nii.gz")
+    assert os.stat(out).st_mode == os.stat(reference).st_mode

@@ -1,0 +1,8 @@
+# Coverage comes from two CI jobs (.github/workflows/tests.yml), merged per commit:
+#   unit         every push and pull request
+#   integration  pushes to main/dev and manual runs only (real data, downloads)
+# carryforward: when a commit has no integration upload (e.g. a pull request), Codecov reuses
+# the last integration report instead of counting those lines as not covered.
+flag_management:
+  default_rules:
+    carryforward: true

@@ -1,11 +1,13 @@
 import os
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 from threading import local
 import requests
 import numpy as np
 import tempfile
+import uuid
 import re
 import configparser
 import hashlib
@@ -29,7 +31,38 @@ except:
     _OSF_AVAIL = False
     
 from nispace.config import DATA_REPO, DATA_REPO_COMMIT, DATA_REPO_PRIVATE, DATA_REPO_PRIVATE_COMMIT
-    
+
+
+@contextmanager
+def _atomic_destination(path):
+    """
+    Write a file to a temporary path and move it to `path` only when writing succeeded.
+
+    The temporary file sits in the same directory, so the final ``os.replace`` is atomic:
+    `path` either keeps its previous state (missing or the old file) or holds the complete
+    new file, never a partial one. This protects the data cache against interrupted
+    downloads, and parallel processes that fetch the same file do not corrupt it.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Final destination file path; its directory must exist.
+
+    Yields
+    ------
+    Path
+        Temporary path to write to.
+    """
+    path = Path(path)
+    # a unique name instead of tempfile.mkstemp, which would create the file with mode 0600:
+    # the cached file gets the same default permissions as before
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.part"
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 
 def _check_hash(local: Union[str, Path], remote: Union[str, Path] = None) -> bool:
     
@@ -79,10 +112,10 @@ def download(url, path=None, headers=None, suffix=""):
     if path is None:
         name = Path(urlparse(url).path).name
         path = Path(tempfile.gettempdir()) / (name + suffix)
-    with open(path, "wb") as f:
+    with _atomic_destination(path) as tmp, open(tmp, "wb") as f:
         for chunk in r.iter_content(chunk_size=8192):
             f.write(chunk)
-    return path
+    return Path(path)
 
 
 def download_via_osfclient(osf_repo, osf_file_id, save_path,
@@ -118,7 +151,7 @@ def download_via_osfclient(osf_repo, osf_file_id, save_path,
     storage = project.storage()
     remote_files = {remote_file.id: remote_file for remote_file in storage.files}
     remote_file = remote_files[osf_file_id]
-    with open(save_path, "wb") as local_file:
+    with _atomic_destination(save_path) as tmp, open(tmp, "wb") as local_file:
         remote_file.write_to(local_file)
     return save_path
 
@@ -304,7 +337,8 @@ def download_file(host: Literal["url", "github", "github-nispace", "github-nispa
         path = fetch_annotation(source=source, desc=tracer, space=space, hemi=hemi)
         # should be a string or pathlib.Path
         if isinstance(path, (str, Path)):
-            shutil.copy(path, save_path)
+            with _atomic_destination(save_path) as tmp:
+                shutil.copy(path, tmp)
             return Path(save_path)
         else: 
             raise ValueError(f"Unexpected neuromaps output for "
@@ -455,8 +489,8 @@ def get_file(local_path, host, remote,
     if redownload:
         
         print(f"{msg} {local_path.resolve()}")
-        if not local_path.parent.exists():
-            local_path.parent.mkdir(parents=True)
+        # exist_ok: another process may create the directory at the same time
+        local_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = download_file(
             host, remote, 
             save_path=local_path,
