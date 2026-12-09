@@ -203,20 +203,20 @@ def _clean_y_within(Y_arr, covariates_within, Z, n_maps, n_parcels,
             else:
                 lgr.critical_raise("Provide Z data at initialization for Z regression!", ValueError)
         else:
-            lgr.error(f"'within' covariate '{covariates_within}' not defined! "
-                      "Pass 'Z' if you want to regress Z data, or provide a custom array.")
+            lgr.critical_raise(f"'within' covariate '{covariates_within}' not defined! Pass 'Z' "
+                               "to regress Z data, or provide a custom array.", ValueError)
     elif isinstance(covariates_within, (np.ndarray, pd.Series, pd.DataFrame)):
         wcov_arr = np.array(covariates_within, dtype=dtype)
         if wcov_arr.ndim == 1:
             wcov_arr = wcov_arr[np.newaxis, :]
         lgr.info(f"Assuming {wcov_arr.shape[0]} 'within' covariate map(s) for {wcov_arr.shape[1]} parcels.")
         if wcov_arr.shape[1] != n_parcels:
-            lgr.error(f"Covariate number of parcels {wcov_arr.shape[1]} does not match Y data!")
-            wcov_arr = None
+            lgr.critical_raise(f"'within' covariate has {wcov_arr.shape[1]} parcels, Y data "
+                               f"has {n_parcels}!", ValueError)
         elif within_y_specific and wcov_arr.shape[0] != n_maps:
-            lgr.error(f"If 'within_y_specific' is True, the number of covariate maps "
-                      f"({wcov_arr.shape[0]}) must match the number of Y maps ({n_maps})!")
-            wcov_arr = None
+            lgr.critical_raise(f"If 'within_y_specific' is True, the number of covariate maps "
+                               f"({wcov_arr.shape[0]}) must match the number of Y maps "
+                               f"({n_maps})!", ValueError)
     else:
         lgr.critical_raise(f"'covariates_within' of type {type(covariates_within)} not supported!",
                            TypeError)

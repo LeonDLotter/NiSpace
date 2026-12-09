@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from nispace import NiSpace
+from nispace.core.constants import _NULL_DEFAULT_CX_SURF
 from nispace.datasets import fetch_reference
 
 
@@ -36,9 +37,8 @@ def test_real_parcellation_dist_mat_is_symmetric_and_nonnegative():
 
 def test_real_parcellation_null_space_resolves():
     parc = _real_parcellation()
-    space, method = parc.get_null_space()
-    assert isinstance(space, str) and len(space) > 0
-    assert isinstance(method, str) and len(method) > 0
+    # Yan100 has fsLR surfaces: the cortical surface default, fsLR preferred
+    assert parc.get_null_space() == ("fsLR", _NULL_DEFAULT_CX_SURF)
 
 
 def test_fit_does_not_eagerly_load_spin_mat_by_default():

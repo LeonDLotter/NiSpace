@@ -14,7 +14,7 @@ from nispace.utils.utils import (
     get_background_value, vect_to_vol_arr, vol_to_vect_arr, vol_to_vect_arr_stats,
     parc_vect_to_vol,
     relabel_gifti_parc, relabel_nifti_parc, merge_parcellations,
-    correlate_hemispheres, mirror_nifti, mirror_gifti, correlated_vector,
+    mirror_nifti, mirror_gifti,
 )
 
 
@@ -206,13 +206,7 @@ def test_merge_parcellations_rejects_non_list():
         merge_parcellations("not_a_list")
 
 
-# ── correlate_hemispheres / mirror_nifti / mirror_gifti ──────────────────
-
-def test_correlate_hemispheres_perfectly_symmetric_data_gives_corr_one(rng):
-    arr = rng.normal(size=(8, 6, 6)) + 5.0  # offset from 0 -- default mask excludes exact zeros
-    arr[4:] = arr[:4][::-1]  # mirror-symmetric across x
-    assert correlate_hemispheres(arr) == pytest.approx(1.0, abs=1e-6)
-
+# ── mirror_nifti / mirror_gifti ──────────────────────────────────────────
 
 def test_mirror_nifti_returns_same_type(synthetic_parc_nifti):
     mirrored = mirror_nifti(synthetic_parc_nifti)
@@ -231,34 +225,6 @@ def test_mirror_gifti_left_to_right_copies_left_to_right():
 def test_mirror_gifti_rejects_non_tuple():
     with pytest.raises(ValueError):
         mirror_gifti(np.array([1, 2, 3]))
-
-
-# ── correlated_vector ─────────────────────────────────────────────────────
-# Regression tests: _corr_vector (numba-jitted) called np.nanstd(x, ddof=0)
-# and np.std(x, ddof=0) -- this numba version's nanstd/std overloads reject
-# the ddof kwarg entirely (TypingError at every call, not a corner case),
-# making correlated_vector() 100% broken before the fix. Confirmed via a
-# minimal njit repro before patching; fixed by hand-rolling the population
-# std (ddof=0) via nanmean/mean of squared deviations instead.
-
-def test_correlated_vector_correlation_one_returns_input_unchanged():
-    data = np.arange(10.0)
-    out = correlated_vector(data, correlation=1.0)
-    np.testing.assert_array_equal(out, data)
-
-
-def test_correlated_vector_achieves_approximately_target_correlation(rng):
-    data = rng.normal(size=2000)
-    out = correlated_vector(data, correlation=0.6, seed=42)
-    assert np.corrcoef(out, data)[0, 1] == pytest.approx(0.6, abs=0.05)
-
-
-def test_correlated_vector_preserves_nan_positions(rng):
-    data = rng.normal(size=20)
-    data[3] = np.nan
-    out = correlated_vector(data, correlation=0.5, seed=1)
-    assert np.isnan(out[3])
-    assert np.isfinite(np.delete(out, 3)).all()
 
 
 def test_mirror_gifti_gifti_input_returns_valid_giftis():

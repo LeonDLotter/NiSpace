@@ -133,3 +133,37 @@ def test_shared_colorscale_dark_background(x, fake_parcellation):
     clims = {tuple(np.round(im.get_clim(), 6)) for im in _images(fig)} - {(0.0, 0.0)}
     assert len(clims) == 1
     assert matplotlib.colors.to_hex(fig.get_facecolor()) == "#000000"
+
+
+def test_all_nan_map_is_drawn_blank(x, fake_parcellation):
+    """A map without any finite value used to crash the colour-range step (min of an
+    empty array); it is now drawn blank next to the other maps."""
+    xn = x.copy()
+    xn.iloc[1] = np.nan
+    for shared in (False, True):
+        fig, axes = brainplot(xn, parcellation=fake_parcellation, ncols=2,
+                              shared_colorscale=shared)
+        assert len(axes) == 2 and _images(fig)
+        # the finite map keeps its own range
+        clims = {tuple(np.round(im.get_clim(), 6)) for im in _images(fig)}
+        assert all(np.isfinite(c).all() for c in clims)
+        plt.close("all")
+    xn.iloc[:] = np.nan
+    fig, axes = brainplot(xn, parcellation=fake_parcellation, ncols=2)
+    assert len(axes) == 2
+
+
+def test_auto_vmin_vmax_without_finite_values():
+    from nispace.plotting import _auto_vmin_vmax
+    for symmetric in (False, True):
+        out = _auto_vmin_vmax(np.array([np.nan, np.inf]), symmetric)
+        assert np.isfinite(out).all() and out[0] < out[1]
+    # explicit limits still win
+    assert tuple(_auto_vmin_vmax(np.array([np.nan]), False, vmin=2, vmax=5))[:2] == (2.0, 5.0)
+
+
+def test_tuple_kind_error_names_level(x, fake_parcellation):
+    with pytest.raises(ValueError, match="need level='wholebrain'"):
+        brainplot(x.iloc[[0]], parcellation=fake_parcellation, kind=("glass", "slice"))
+    with pytest.raises(ValueError, match="need level='wholebrain'"):
+        brainplot(x.iloc[[0]], parcellation=fake_parcellation, kind="surface+glass")

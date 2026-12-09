@@ -230,7 +230,6 @@ API Reference
    get_distance_matrix
    find_vol_parc_centroids
    find_surf_parc_centroids
-   correlate_hemis_parc
    find_parcel_hemispheres
 
 
@@ -313,12 +312,9 @@ API Reference
 
    set_log
    nan_detector
-   remove_nan
    fill_nan
    mean_by_set_df
    print_arg_pairs
-   get_column_names
-   lower
    get_background_value
    vect_to_vol_arr
    vol_to_vect_arr

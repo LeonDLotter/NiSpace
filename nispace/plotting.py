@@ -2007,6 +2007,9 @@ def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", repl
 def _auto_vmin_vmax(data_flat, symmetric, vmin=None, vmax=None):
     """Compute display range from a flat data array, optionally centering at 0."""
     data_flat = data_flat[np.isfinite(data_flat)]
+    if data_flat.size == 0:
+        # all-NaN map (drawn blank): any range will do
+        data_flat = np.array([-1.0, 1.0]) if symmetric else np.array([0.0, 1.0])
     v_min = float(vmin) if vmin is not None else float(np.nanmin(data_flat))
     v_max = float(vmax) if vmax is not None else float(np.nanmax(data_flat))
     if symmetric:
@@ -2844,7 +2847,10 @@ def brainplot(
         lgr.info("brainplot: surface-only parcellation → kind auto-set to 'surface'")
 
     if kind not in ("surface", "glass", "slice", "combined"):
-        raise ValueError(f"kind='{kind}' must be 'surface', 'glass', 'slice', or 'combined'.")
+        raise ValueError(
+            f"kind={kind!r} must be 'surface', 'glass', 'slice', or 'combined'"
+            + ("; per-compartment kinds (tuple or 'cx_kind+sc_kind') need level='wholebrain'."
+               if isinstance(kind, (tuple, list)) or "+" in str(kind) else "."))
 
     # Image input overrides
     if _img_mode == "nifti" and kind in ("surface", "combined"):
@@ -3011,6 +3017,16 @@ def brainplot(
                 _sc_space_pref = _sc_space_explicit if (_sc_space_explicit and _is_mni(_sc_space_explicit)) else None
                 mni_space = (_sc_space_pref if _sc_space_pref in _mni_spaces
                              else next((s for s in _mni_spaces if "2009" in s), _mni_spaces[0]))
+            # a requested space must be one that is drawn (it used to fall back silently)
+            _usable = ((cx_surf_spaces if _cx_uses_surf else [])
+                       + (_mni_spaces if _need_mni else []))
+            _requested = {sp for sp in (space, _sc_space_explicit) if sp is not None}
+            _unusable = sorted(_requested - set(_usable))
+            if _unusable:
+                raise ValueError(
+                    f"space={_unusable[0]!r} is not available for what is drawn from "
+                    f"parcellation '{parcellation._name}'. Available: {_usable}"
+                )
 
         elif kind == "surface":
             _surf_spaces = [s for s in parcellation.spaces if _is_surf(s)]

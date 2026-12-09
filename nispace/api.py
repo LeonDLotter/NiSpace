@@ -14,7 +14,7 @@ from .utils.utils import tqdm
 
 import logging
 lgr = logging.getLogger(__name__)
-from .io import parcellate_data, to_pickle, from_pickle
+from .io import parcellate_data, to_pickle, from_pickle, _unspecified_parc_space
 from .core.parcellation import Parcellation
 from .core.axes import (build_axes, is_axis_name, resolve_axis_names, _did_you_mean,
                         _valid_names_msg)
@@ -307,21 +307,6 @@ def _z_name_entries(z):
     return None
 
 
-def _unspecified_parc_space(source, data_space):
-    """Space assumed for a custom parcellation passed without `parcellation_space`.
-
-    Volumes are assumed to be in the data's space (so no MNI-to-MNI warp is triggered), or in
-    `_SPACE_DEFAULT_VOL` if the data space is not a specific MNI space. Surfaces return None, so the space
-    is inferred from the image (fsLR / fsaverage by vertex count).
-    """
-    from .transform import _resolve_space, _is_mni_space_name
-    is_vol = isinstance(source, nib.Nifti1Image) or (
-        isinstance(source, (str, Path)) and str(source).lower().endswith((".nii", ".nii.gz")))
-    if not is_vol:
-        return None
-    specific = _resolve_space(data_space, strict=False) if _is_mni_space_name(data_space) else None
-    return specific or _SPACE_DEFAULT_VOL
-
 # ==================================================================================================
 # DEFINE CLASS
 # ==================================================================================================
@@ -466,8 +451,12 @@ class NiSpace:
             is used in NiSpace.permute(); 4) if distance-based cross-validation is used. Cases 3/4
             apply even if initial data is passed pre-parcellated in arrays.
         parcellation_labels : sequence of str, optional
-            Labels for the parcellation. Default is None. If None and input (x,y) data is DataFrame or 
-            Series, 
+            Labels of a custom parcellation's parcels, in the order of their image values (the
+            i-th label belongs to the i-th smallest non-zero value). Default is None: integrated
+            parcellations bring their own labels; parcels of a custom parcellation are named
+            by their image values ("1", "2", ...), and parcellated (DataFrame/Series) input is
+            then read in that order. Prefixes 'hemi-L_' / 'hemi-R_' assign parcels to a
+            hemisphere (used by the null maps).
         parcellation_space : str, optional
             The space in which the parcellation is defined. See data_space for details. Default None:
             integrated parcellations use the image matching `data_space` (MNI152NLin6Asym preferred for
@@ -478,8 +467,18 @@ class NiSpace:
             The hemispheres in which the parcellation if defined if parcellation_space is 
             "fsaverage" or "fslr". Default is ["L", "R"].
         parcellation_dist_mat : array-like of shape(n_parcels, n_parcels), optional
-            The distance matrix for the parcellation. Default is None. Required as described in 
+            The distance matrix for the parcellation. Default is None. Required as described in
             cases 3) and 4) for parcellation.
+        parcellation_symmetric : bool, optional
+            Whether the left and right parcels of a custom parcellation are mirror images of each
+            other, matched by label ('hemi-L_' / 'hemi-R_' prefixes). Required for
+            ``Parcellation.make_bilateral()``. Default is False.
+        parcellation_spin_mat : tuple of np.ndarray, optional
+            Precomputed spin rotations (left, right) of a custom surface parcellation, for the
+            spin-based null maps in :meth:`permute`. Default is None.
+        parcellation_idc_lh, parcellation_idc_rh, parcellation_idc_sc : None
+            No effect; giving them raises a TypeError. They will be removed in 0.2.0. The parcels'
+            hemispheres come from `parcellation_labels` (see above).
         resampling_target : str, optional
             The target for resampling. Options: "data" (default) or "parcellation". If "data", the
             parcellation is resampled to the data space before application (nearest neighbor). 
@@ -529,6 +528,18 @@ class NiSpace:
             parcellation = kwargs.pop("parc")
         _check_kwargs(lgr, kwargs, set(), "NiSpace()",
                       signature=_signature_names(NiSpace.__init__))
+        # parcellation_idc_*: removed_in="0.2.0" (drop the parameters). Unused since the
+        # Parcellation rewrite: hemispheres and subcortex come from the parcellation itself
+        _idc_given = [n for n, v in [("parcellation_idc_lh", parcellation_idc_lh),
+                                     ("parcellation_idc_rh", parcellation_idc_rh),
+                                     ("parcellation_idc_sc", parcellation_idc_sc)] if v is not None]
+        if _idc_given:
+            lgr.critical_raise(
+                f"{_idc_given} had no effect and will be removed in 0.2.0. The parcels' hemispheres "
+                "are taken from the parcel labels (prefix 'hemi-L_' / 'hemi-R_') or, for "
+                "unlabelled parcels of a volume, from the side holding most of their voxels; "
+                "for a surface parcellation, from its (left, right) files. Name the parcels "
+                "accordingly with 'parcellation_labels'.", TypeError)
         # Convert tuple/list combined parcellation to "+" string before type dispatch
         if isinstance(parcellation, (tuple, list)) and all(isinstance(p, str) for p in parcellation):
             parcellation = "+".join(parcellation)
@@ -546,6 +557,7 @@ class NiSpace:
                 spin_mat=parcellation_spin_mat,
                 symmetric=parcellation_symmetric,
                 hemi=parcellation_hemi,
+                verbose=verbose,
             )
         else:
             # string name or existing Parcellation object → resolved in fit()
@@ -760,8 +772,10 @@ class NiSpace:
                     space=self._parc["space"] or _unspecified_parc_space(self._parc["parc"], self._data_space[1]),
                     labels=self._parc["labels"],
                     dist_mat=self._parc_dist_mat["null_maps"],
+                    spin_mat=self._parc_spin_mat,
                     symmetric=self._parc["symmetric"],
                     hemi=self._parc["hemi"],
+                    verbose=verbose,
                 )
 
         ## extract input data
@@ -1004,19 +1018,20 @@ class NiSpace:
               (extraction via ``statsmodels.multivariate.factor.Factor``); component
               scores are regression (Thurstone) factor scores.
 
-            Any other value logs an error and returns ``None`` rather than
-            raising.
+            Any other value raises ``ValueError``.
         mean_by_set : bool, default False
             For ``"mean"``/``"median"``, group X maps by their ``"set"``
-            MultiIndex level before aggregating (silently disabled if X has no
-            ``"set"`` level).
+            MultiIndex level before aggregating. Raises ``ValueError`` if X has
+            no ``"set"`` level.
         weighted_mean : bool, default False
             For ``"mean"``/``"median"``, weight maps by a ``"weight"``
-            MultiIndex level on X (silently disabled if absent).
+            MultiIndex level on X. Raises ``ValueError`` if X has no
+            ``"weight"`` level.
         n_components : int, optional
-            Number of components to keep for ``"pca"``/``"ica"``/``"fa"``.
-            Ignored if not applicable. Defaults to the maximum possible 
-            (one component per parcel) if neither this nor ``min_ev`` is given.
+            Number of components to keep for ``"pca"``/``"ica"``/``"fa"``
+            (``TypeError`` for ``"mean"``/``"median"``). Defaults to the maximum
+            possible (one component per parcel) if neither this nor ``min_ev``
+            is given.
         min_ev : float, optional
             Minimum cumulative explained-variance (EV) fraction; if given, overrides
             ``n_components`` for ``"pca"``/``"fa"`` by picking the smallest
@@ -1066,8 +1081,23 @@ class NiSpace:
         if self._X.shape[0] <= 1:
             lgr.critical_raise(f"For X dimensionality reduction, X data has to be more than "
                                f"one map ({self._X.shape[0]})!",
-                               ValueError)   
-        
+                               ValueError)
+        # options of the other reduction kind would be ignored
+        _red = str(reduction).lower()
+        if _red in ("mean", "median"):
+            _given = [k for k, v in (("n_components", n_components), ("min_ev", min_ev))
+                      if v is not None]
+            _only = "'pca', 'ica' or 'fa'"
+        elif _red in ("pca", "ica", "fa"):
+            _given = [k for k, v in (("mean_by_set", mean_by_set),
+                                     ("weighted_mean", weighted_mean)) if v]
+            _only = "'mean' or 'median'"
+        else:
+            _given = []
+        if _given:
+            lgr.critical_raise(f"reduce_x('{reduction}'): {', '.join(_given)} only apply to "
+                               f"reduction {_only}.", TypeError)
+
         ## get X data (so this function can be run on direct X input data)
         _X = self._X
         # maps in several sets would enter the reduction once per membership (double weight);
@@ -1080,12 +1110,12 @@ class NiSpace:
             lgr.info(f"Calculating parcelwise{' weighted' if weighted_mean else ''} "
                      f"{reduction}{' by set' if mean_by_set else ''} of X data.")
             
-            if weighted_mean & ("weight" not in _X.index.names):
-                lgr.error("DataFrame must have 'weight' in its MultiIndex for weighted calculations")
-                weighted_mean = False
-            if mean_by_set & ("set" not in _X.index.names):
-                lgr.error("DataFrame must have 'set' in its MultiIndex for set-wise calculations")
-                mean_by_set = False
+            if weighted_mean and "weight" not in _X.index.names:
+                lgr.critical_raise("weighted_mean=True needs a 'weight' level in the X index "
+                                   "(X from a collection with weights).", ValueError)
+            if mean_by_set and "set" not in _X.index.names:
+                lgr.critical_raise("mean_by_set=True needs a 'set' level in the X index "
+                                   "(X from a collection with sets).", ValueError)
 
             _X_reduced = mean_by_set_df(_X, mean_by_set, weighted_mean, reduction)
             
@@ -1128,8 +1158,8 @@ class NiSpace:
         
         ## case not defined
         else:
-            lgr.error(f"Dimensionality reduction '{reduction}' not defined!")
-            return None
+            lgr.critical_raise(f"Dimensionality reduction '{reduction}' not defined! "
+                               "Choose 'mean', 'median', 'pca', 'ica' or 'fa'.", ValueError)
                         
         ## save and return     
         if store:
@@ -1183,16 +1213,15 @@ class NiSpace:
         how : str or list of str
             Which regression(s) to perform: ``"within"``, ``"between"``, or both.
         covariates_within : array-like or "z", optional
-            Per-parcel covariate map(s) to regress out of each Y map. Only used if
-            ``"within" in how``; ignored (with no regression performed) if
-            ``None``. The literal string ``"z"``/``"Z"`` regresses the Z data
+            Per-parcel covariate map(s) to regress out of each Y map. Required if
+            ``"within" in how``, ``TypeError`` otherwise. The literal string ``"z"``/``"Z"`` regresses the Z data
             provided at :meth:`fit` instead of an explicit array (raises if no Z
             was provided). A single covariate map is broadcast to every Y map
             unless ``within_y_specific=True``, in which case one covariate map per
             Y row is expected.
         covariates_between : array-like, Series, or DataFrame, optional
-            Subject/map-level covariate(s) to regress out across parcels. Only
-            used if ``"between" in how``; ignored if ``None``. Categorical columns
+            Subject/map-level covariate(s) to regress out across parcels. Required
+            if ``"between" in how``, ``TypeError`` otherwise. Categorical columns
             (object/string/categorical dtype, or a column named ``"site"``,
             ``"groups"``, ``"subjects"`` or a common variant of these, whatever
             its dtype; case, ``_``, ``-`` and spaces in names are ignored) are
@@ -1210,16 +1239,16 @@ class NiSpace:
             Covariates to hold constant (partial out) while regressing
             ``covariates_between``, without themselves being removed from Y --
             typically group/subject design columns that should not be regressed
-            away. Only relevant with ``"between"``. Encoded as
+            away. Only with ``"between"`` (``TypeError`` otherwise). Encoded as
             ``covariates_between``: name the columns ``"groups"`` and, for
             dependent designs (repeated measures), ``"subjects"`` so that numeric codes are one-hot
             encoded (one column per subject models within-subject effects).
         within_y_specific : bool, default False
             If True, ``covariates_within`` supplies one covariate map per Y row
-            instead of a single map broadcast to all rows.
+            instead of a single map broadcast to all rows. Only with ``"within"``.
         plot_design_between : bool, default False
             Plot the between-subject design matrix (diagnostic only, no effect on
-            the result).
+            the result). Only with ``"between"``.
         n_proc : int, optional
             Number of parallel processes for the per-parcel/per-subject
             regression loops. Defaults to the value set at init.
@@ -1248,13 +1277,27 @@ class NiSpace:
                 not all(h in ["within", "between"] for h in how):
             lgr.critical_raise(
                 f"'how' must be (list of) 'within' and/or 'between', got {how!r}.", ValueError)
+        # each regression needs its covariates; options of a regression not run would be ignored
+        for kind, cov in (("within", covariates_within), ("between", covariates_between)):
+            if kind in how and cov is None:
+                lgr.critical_raise(f"how includes '{kind}' but covariates_{kind} is None.",
+                                   ValueError)
+        _unused = [name for name, value, kind in (
+            ("covariates_within", covariates_within is not None, "within"),
+            ("within_y_specific", within_y_specific, "within"),
+            ("covariates_between", covariates_between is not None, "between"),
+            ("protect", protect is not None, "between"),
+            ("plot_design_between", plot_design_between, "between"),
+        ) if value and kind not in how]
+        if _unused:
+            lgr.critical_raise(f"{', '.join(_unused)} only apply if 'how' includes the "
+                               f"matching regression; how={list(how)}.", TypeError)
 
         Y = self._Y
         Y_arr = np.array(Y)
-        did_within = did_between = False
 
         # within: regression across parcels per map
-        if "within" in how and covariates_within is not None:
+        if "within" in how:
             if replace and getattr(self, "_clean_y_between_steps", None):
                 # group nulls replay only the between steps (Freedman-Lane, see permute()); a
                 # within step applied after them can't be replayed
@@ -1264,7 +1307,7 @@ class NiSpace:
                             "(Freedman-Lane) anymore. Regress 'within' before 'between' (one "
                             "clean_y(how=['within', 'between']) call does this).")
             lgr.info("Performing covariate regression within map/subjects (e.g., grey matter maps).")
-            Y_arr, used_z, did_within = _clean_y_within(
+            Y_arr, used_z, _ = _clean_y_within(
                 Y_arr=Y_arr,
                 covariates_within=covariates_within,
                 Z=self._Z,
@@ -1279,7 +1322,7 @@ class NiSpace:
                 self._clean_y_z = True
 
         # between: regression across subjects
-        if "between" in how and covariates_between is not None:
+        if "between" in how:
             lgr.info("Performing covariate regression between maps/subjects (e.g., age, sex, site).")
             Y_arr, between_design = _clean_y_between(
                 Y_arr=Y_arr,
@@ -1292,7 +1335,6 @@ class NiSpace:
                 verbose=verbose,
                 return_design=True,
             )
-            did_between = True
             # record the regression for Freedman-Lane group nulls (see permute())
             if replace:
                 steps = getattr(self, "_clean_y_between_steps", None) or []
@@ -1302,9 +1344,6 @@ class NiSpace:
                 steps.append(between_design)
                 self._clean_y_between_steps = steps
 
-        if not did_within and not did_between:
-            lgr.warning("No covariate regression performed! Set 'how' to 'between' and/or 'within' "
-                        "and provide covariate arrays through 'covariates_{within|between}'!")
 
         Y = pd.DataFrame(Y_arr, columns=Y.columns, index=Y.index, dtype=self._dtype)
         if replace:
@@ -2034,9 +2073,9 @@ class NiSpace:
         # if zy_matched is True, we regress each Z from each Y, we cannot regress from X in that case
         if regress_z and zy_matched:
             if Z.shape[0] != Y_arr.shape[0]:
-                lgr.error(f"Number of Z maps ({Z.shape[0]}) must equal number of Y maps " + \
-                          f"({Y_arr.shape[0]}) if 'zy_matched' is True! Will not perform Z regression.")
-                zy_matched, regress_z = False, ""
+                lgr.critical_raise(f"zy_matched=True regresses the i-th Z map from the i-th Y map: "
+                                   f"got {Z.shape[0]} Z maps for {Y_arr.shape[0]} Y maps.",
+                                   ValueError)
             else:
                 regress_z = "y"
         # if regression was performed in .clean_y(), we avoid to touch y again
@@ -3203,8 +3242,9 @@ class NiSpace:
             "random targets".
         p_tails : str or dict, optional
             P-value tail(s). ``"two"``, ``"upper"``, or ``"lower"``. Can be a
-            dict keyed by statistic name (e.g. ``{"rho": "two"}``). Defaults to
-            method-appropriate tails.
+            dict keyed by statistic name (e.g. ``{"rho": "two"}``); methods with
+            several statistics (e.g. ``"mlr"``) need the dict with one entry per
+            statistic. Defaults to method-appropriate tails.
         pooled_p : str or bool, optional
             How to aggregate across Y maps before computing p-values:
             ``"mean"`` or ``"median"`` (average first, one p-value per X map),
@@ -3548,14 +3588,12 @@ class NiSpace:
                 _X_obs = self.get_x(X_reduction=X_reduction)
         _X_obs_arr = np.array(_X_obs, dtype=dtype)
         if xsea:
-            if self._xsea:
+            if getattr(self, "_xsea", False):
                 _X_obs_arr = {set_name: np.array(set_X, dtype=dtype) 
                               for set_name, set_X in _X_obs.groupby(level="set", sort=False)}
             else:
-                lgr.warning("Input 'what' contains 'sets' or 'xsea' was set to True but it seems "
-                            "XSEA was not run before. Will not perform XSEA (permutation).")
-                what.remove("sets")
-                xsea = False
+                lgr.critical_raise("permute(what='sets') / xsea=True needs XSEA colocalizations: "
+                                   "run colocalize(..., xsea=True) first.", ValueError)
         # Y
         _Y_obs = self._Y
         _Y_obs_arr = np.array(_Y_obs, dtype=dtype)
@@ -3638,7 +3676,8 @@ class NiSpace:
                 )
                 pooled_p = "mean"
             elif pooled_p not in ("mean", "median"):
-                pooled_p = "mean"
+                lgr.critical_raise(f"pooled_p must be 'auto', 'mean', 'median' or False, got "
+                                   f"{pooled_p!r}.", ValueError)
             # get the N×N coloc matrix (first stat key)
             _stat = next(iter(_colocs_obs))
             _mat = _colocs_obs[_stat]   # (N, N) float32 array
@@ -3747,8 +3786,11 @@ class NiSpace:
                     pooled_p = False
                 elif _n_y_rows > 1:
                     pooled_p = "mean"
-            elif pooled_p not in ["mean", "median"]:
+            elif pooled_p is True:
                 pooled_p = "mean"
+            elif pooled_p not in ["mean", "median"]:
+                lgr.critical_raise(f"pooled_p must be 'auto', 'mean', 'median' or False, got "
+                                   f"{pooled_p!r}.", ValueError)
             if pooled_p:
                 lgr.info("Will calculate p values for mean colocalization across Y maps. Set "
                          "'pooled_p=False' to compute p values for each Y map individually.")
@@ -6198,12 +6240,14 @@ class NiSpace:
                         **get_kwargs, force_dict=True,
                     )
                 if plot_nulls:
-                    with _quiet():
-                        _raw = self.get_colocalizations(
-                            **get_kwargs, force_dict=True,
-                            return_nulls=True, nulls_permute_what=permute_what,
-                        )
-                    _, nulls_dict = _raw if isinstance(_raw, tuple) else (_raw, None)
+                    try:
+                        with _quiet():
+                            _, nulls_dict = self.get_colocalizations(
+                                **get_kwargs, force_dict=True,
+                                return_nulls=True, nulls_permute_what=permute_what,
+                            )
+                    except (KeyError, ValueError):
+                        nulls_dict = None
                     if nulls_dict is None:
                         lgr.warning("No nulls found. Not plotting null distributions in z mode.")
                         plot_nulls = False
@@ -6225,16 +6269,18 @@ class NiSpace:
 
             else:  # values == "coloc"
                 with _quiet():
-                    coloc_dicts = self.get_colocalizations(
-                        **get_kwargs,
-                        force_dict=True,
-                        return_nulls=plot_nulls,
-                        nulls_permute_what=permute_what,
-                    )
-                if isinstance(coloc_dicts, tuple):
-                    colocalizations_dict, nulls_dict = coloc_dicts
-                else:
-                    colocalizations_dict, nulls_dict = coloc_dicts, None
+                    colocalizations_dict = self.get_colocalizations(**get_kwargs,
+                                                                    force_dict=True)
+                nulls_dict = None
+                if plot_nulls:
+                    try:
+                        with _quiet():
+                            _, nulls_dict = self.get_colocalizations(
+                                **get_kwargs, force_dict=True,
+                                return_nulls=True, nulls_permute_what=permute_what,
+                            )
+                    except (KeyError, ValueError):
+                        nulls_dict = None
                 if plot_nulls and nulls_dict is None:
                     _null_used = self._last_settings.get("maps_method") if maps_method is None \
                         else _maps_null_label(maps_method)
@@ -6251,9 +6297,9 @@ class NiSpace:
                                    TypeError)
             if nulls_dict:
                 if not isinstance(nulls_dict, dict):
-                    lgr.error("Provide null colocalizations as dict as returned by NiSpace."
-                              "get_colocalizations(force_dict=True, return_nulls=True)!")
-                    nulls_dict = None
+                    lgr.critical_raise("Provide null colocalizations as dict as returned by "
+                                       "NiSpace.get_colocalizations(force_dict=True, "
+                                       "return_nulls=True)!", TypeError)
         
         # pairs mode: replace N×N coloc dict with (N, 1) diagonal view for plotting
         if permute_what == "pairs" and colocalizations_dict is not None:
@@ -6820,17 +6866,18 @@ class NiSpace:
             ``"maps"`` resolves as in :meth:`get_p_values`.
         return_nulls : bool, default False
             Also return the null colocalization distributions alongside the
-            observed statistics, as a ``(colocalizations, nulls)`` tuple.
-            Requires ``nulls_permute_what`` to identify which permutation's
-            nulls to fetch.
+            observed statistics, as a ``(colocalizations, nulls)`` tuple. The nulls
+            of ``nulls_permute_what`` (default: the last permutation). Raises
+            ``KeyError`` if these nulls were not stored, ``ValueError`` for PaSTA
+            (no null distribution).
 
             .. versionchanged:: 0.1.0
                Renamed from ``get_nulls``.
         nulls_permute_what : str, optional
             Which permutation's null distributions to fetch when
             ``return_nulls=True`` (e.g. ``"xmaps"``, ``"groups"``, ``"sets"``,
-            ``"pairs"``; see :meth:`permute`'s ``what`` argument). The generic
-            ``"maps"`` resolves as in :meth:`get_p_values`.
+            ``"pairs"``; see :meth:`permute`'s ``what`` argument). Defaults to the
+            last-used value. The generic ``"maps"`` resolves as in :meth:`get_p_values`.
         pooled_p : bool or str, optional
             Pooling mode used for the stored null distribution being
             retrieved; see :meth:`permute`. Defaults to the last-used value.
@@ -6934,11 +6981,12 @@ class NiSpace:
                                            KeyError)
                 out[stat] = self._colocs[coloc_str].copy() if copy else self._colocs[coloc_str]
         
-            if return_nulls and nulls_permute_what is None:
-                lgr.error("If 'return_nulls' is True, 'nulls_permute_what' must not be None!")
-                return_nulls = False
-
             if return_nulls:
+                # default: the last permutation, as in get_p_values()
+                nulls_permute_what = self._get_last(perm=nulls_permute_what)
+                if nulls_permute_what is None:
+                    lgr.critical_raise("return_nulls=True: no permutation results. Run permute() "
+                                       "first, or pass 'nulls_permute_what'.", KeyError)
                 pooled_p = self._resolve_pooled_p(pooled_p, method, nulls_permute_what, xsea,
                                                   X_reduction, Y_transform, maps_method=maps_method)
                 nulls_permute_what = self._resolve_permute_what(
@@ -6966,10 +7014,9 @@ class NiSpace:
                     )
                     _pairs_cache = self._nulls.get("pairs_null", {}).get(null_str)
                     if _pairs_cache is None:
-                        lgr.error(
+                        lgr.critical_raise(
                             f"Pairs null distribution for '{null_str}' not found. "
-                            "Run permute(what='pairs') first."
-                        )
+                            "Run permute(what='pairs') first.", KeyError)
                     else:
                         _null_dist = _pairs_cache["null_dist"]   # (n_perm,)
                         out_null = {
@@ -6989,11 +7036,12 @@ class NiSpace:
                         pooled_p=pooled_p,
                     )
                     if null == "pasta":
-                        lgr.info("PaSTA (maps_method='pasta') is a parametric test and has no "
-                                 "null distribution.")
+                        lgr.critical_raise("PaSTA (maps_method='pasta') is a parametric test and "
+                                           "has no null distribution.", ValueError)
                     elif null_str not in self._nulls["_colocs"].keys():
                         available = "\n".join(list(self._nulls["_colocs"].keys()))
-                        lgr.error(f"Null colocalizations for '{null_str}' not found! Available: {available}")
+                        lgr.critical_raise(f"Null colocalizations for '{null_str}' not found! "
+                                           f"Available: {available}", KeyError)
                     else:
                         nulls = self._nulls["_colocs"][null_str].copy()
 

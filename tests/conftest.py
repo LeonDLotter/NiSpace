@@ -162,8 +162,7 @@ def fake_maps(fake_parc_data):
 @pytest.fixture
 def fake_parcellation(fake_parc_data):
     """A fresh (per test -- NiSpace may mutate it) ``Parcellation`` built from the fake
-    image, in space ``MNI152NLin6Asym``, with a precomputed centroid distance matrix
-    (computing it from the image takes minutes even for 24 parcels)."""
+    image, in space ``MNI152NLin6Asym``, with a precomputed centroid distance matrix."""
     from nispace.core.parcellation import Parcellation
 
     img, labels, grid = fake_parc_data
@@ -269,6 +268,14 @@ def fake_surface(monkeypatch):
     parc, atlas, labels = make_fake_surface_parcellation()
     monkeypatch.setattr(nl, "_get_surface_atlas", lambda space, density: (atlas, "pial"))
     return parc, atlas, labels
+
+
+@pytest.fixture
+def fake_surface_3k():
+    """``(parc, atlas, labels)`` from :func:`make_fake_surface_parcellation` on 2562-vertex
+    spheres, the vertex count of fsaverage "3k", so the space is recognised from the image
+    (parcellating with ``background_value=False`` needs no template files)."""
+    return make_fake_surface_parcellation(n_sub=4)
 
 
 def add_mismatched_nans(X, Y):

@@ -308,9 +308,10 @@ def test_min_k_guardrail_not_applied_to_pearson(synthetic_nispace):
     n_parcels = nsp._Y.shape[1]
     dist_mat = _index_dist_mat(n_parcels)
     nsp.colocalize(method="pearson", verbose=False)
-    # k=3 is fine for a correlation method even with many predictor maps
+    # k=3 is fine for a correlation method even with many predictor maps (mlr raises below 7)
     res = diagnostics.local_colocalization(nsp, k=3, dist_mat=dist_mat, null=False, verbose=False)
-    assert isinstance(res["stat"], dict)
+    for v in res["stat"].values():
+        assert np.isfinite(np.asarray(v, dtype=float)).any()
 
 
 # ---------------------------------------------------------------------------

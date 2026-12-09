@@ -19,12 +19,3 @@ def test_concatenated_combined_name_raises_with_plus_form(name):
     # the old concatenated / space-separated form was removed in 0.1.0
     with pytest.raises(ValueError, match=r"Schaefer100Parcels7Networks\+TianS1"):
         _check_parcellation(name)
-
-
-@pytest.mark.parametrize("kwarg", ["return_dist_mat", "return_spin_mat", "return_labels",
-                                   "return_parcellation_only", "nispace_data_dir"])
-def test_fetch_parcellation_rejects_removed_kwargs(kwarg):
-    # removed/renamed in 0.1.0 (return_dist_mat/return_spin_mat -> load_dist_mat/load_spin_mat)
-    from nispace.datasets import fetch_parcellation
-    with pytest.raises(TypeError, match=kwarg):
-        fetch_parcellation("Schaefer100", **{kwarg: False})

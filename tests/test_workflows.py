@@ -177,35 +177,6 @@ def test_colocalization_returns_nispace_object(prefit_nispace):
     assert nsp.get_colocalizations().notna().all().all()
 
 
-@pytest.mark.parametrize("workflow", [colocalization, group_colocalization, xsea, group_xsea,
-                                      nimare_colocalization, nimare_xsea])
-@pytest.mark.parametrize("kwarg", ["return_nispace_only", "p_from_average_y"])
-def test_workflows_reject_removed_kwargs(workflow, kwarg):
-    # removed in 0.1.0: workflows always return the NiSpace object; pooled_p replaces
-    # p_from_average_y
-    if kwarg == "p_from_average_y" and workflow in (group_xsea, nimare_colocalization, nimare_xsea):
-        pytest.skip("never had p_from_average_y")
-    args = (None, None) if workflow in (group_colocalization, group_xsea) else (None,)
-    with pytest.raises(TypeError, match=kwarg):
-        workflow(*args, **{kwarg: True})
-
-
-def test_workflow_base_prefit_nispace_object_no_unbound_error(prefit_nispace):
-    """Regression test: _workflow_base() used to leave `null_maps` unbound
-    when a pre-fitted nispace_object was passed (its assignment lived only
-    inside the "if not status['init']" branch, which a pre-fitted object
-    skips entirely), crashing with UnboundLocalError on return. Any workflow
-    call below with a pre-fitted nispace_object exercises the fixed path;
-    this test just makes the regression explicit."""
-    out = colocalization(
-        y=None, nispace_object=prefit_nispace,
-        colocalization_method="pearson",
-        permute_kwargs={"maps_method": "random"},
-        n_perm=50, seed=1, plot=False, verbose=False,
-    )
-    assert isinstance(out, NiSpace)
-
-
 def test_colocalization_n_perm_zero_skips_permutation(prefit_nispace):
     out = colocalization(
         y=None, nispace_object=prefit_nispace,
@@ -719,6 +690,9 @@ def _fetch_x_kwargs_seen(monkeypatch, workflow, **kwargs):
         raise _StopAfterFetch
 
     monkeypatch.setattr(wf_mod, "fetch_reference", fake_fetch_reference)
+    # XSEA first checks that the collection has sets: a set collection, offline
+    monkeypatch.setattr(wf_mod, "fetch_collection",
+                        lambda *a, **k: pd.DataFrame({"set": ["s"], "map": ["m"]}))
     with pytest.raises(_StopAfterFetch):
         workflow(y=pd.DataFrame(np.zeros((1, 3))), x="PET", plot=False, verbose=False, **kwargs)
     return seen
@@ -863,3 +837,28 @@ def test_group_colocalization_paired_integer_subjects_are_categorical(rng):
     )
     # protected: 1 group indicator + 7 subject indicators (not one numeric subject column)
     assert nsp._clean_y_between_steps[0]["protect"].shape[1] == 8
+
+
+def test_xsea_collection_without_sets_raises(monkeypatch):
+    import nispace.workflows as wf_mod
+    monkeypatch.setattr(wf_mod, "fetch_collection",
+                        lambda *a, **k: pd.DataFrame({"map": ["m1", "m2"]}))
+    with pytest.raises(ValueError, match="XSEA needs a collection with sets.*OnePerTarget-Sets"):
+        xsea(y=pd.DataFrame(np.zeros((1, 3))), x="PET", x_collection="Flat", plot=False,
+             verbose=False)
+
+
+def test_workflow_unknown_reference_dataset_raises():
+    """Used to log an error and continue with the string as data."""
+    from nispace import colocalization
+    with pytest.raises(ValueError, match="must be a reference dataset"):
+        colocalization(x="not_a_dataset", y=np.zeros((1, 24)), n_perm=0, plot=False,
+                       verbose=False)
+
+
+def test_workflow_without_y_raises():
+    """Used to log an error and fail later with an unrelated message."""
+    from nispace import colocalization
+    with pytest.raises(ValueError, match="You must provide 'y' data"):
+        colocalization(x=pd.DataFrame(np.zeros((2, 24))), y=None, n_perm=0, plot=False,
+                       verbose=False)

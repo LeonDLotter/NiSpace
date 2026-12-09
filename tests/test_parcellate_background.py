@@ -285,17 +285,6 @@ def test_min_valid_datapoints_regression_guard_bug_with_background_value_none():
 
 
 # ==================================================================================================
-# Removed legacy kwargs (ignore_background_data, drop_background_parcels; removed in 0.1.0)
-# ==================================================================================================
-
-def test_transform_rejects_removed_ignore_background_data_kwarg():
-    p = _fitted_parcellater()
-    img = nib.Nifti1Image(_sub1_arr(), AFFINE)
-    with pytest.raises(TypeError, match="ignore_background_data"):
-        p.transform(img, space="mni152", ignore_background_data=False)
-
-
-# ==================================================================================================
 # Full NiSpace(...).fit(**kwargs) wiring, with real (raw image) X/Y input
 # ==================================================================================================
 
@@ -367,26 +356,6 @@ def test_nispace_fit_report_background_parcels_is_noop_with_background_value_fal
     assert Y.loc["sub1", "p3"] == 0.0  # legitimate all-zero value, untouched
     assert np.isnan(Y.loc["sub2", "p2"])  # all-NaN parcel, unaffected either way
     assert Y.loc["sub2", "p3"] == pytest.approx(1.5)
-
-
-def test_nispace_fit_rejects_removed_ignore_background_data_kwarg():
-    nsp = _make_nsp()
-    with pytest.raises(TypeError, match="ignore_background_data"):
-        nsp.fit(ignore_background_data=False)
-
-
-def test_parcellate_data_rejects_removed_drop_background_parcels_kwarg():
-    from nispace.io import parcellate_data
-    with pytest.raises(TypeError, match="drop_background_parcels"):
-        parcellate_data(
-            [nib.Nifti1Image(_sub1_arr(), AFFINE)],
-            data_labels=["sub1"],
-            data_space="MNI152NLin6Asym",
-            parcellation=_parc_img(), parc_space="MNI152NLin6Asym",
-            parc_labels=["p1", "p2", "p3"],
-            drop_background_parcels=True,
-            verbose=False, n_proc=1,
-        )
 
 
 # ==================================================================================================

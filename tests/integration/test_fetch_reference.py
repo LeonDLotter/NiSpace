@@ -130,3 +130,34 @@ def test_fetch_example_and_fetch_plot():
     for name, kind in [("Yan100", None), ("pet", "reference")]:
         path = fetch_plot(name, kind=kind, verbose=False)
         assert path.suffix == ".png" and path.stat().st_size > 0
+
+
+def test_fetch_reference_hemi_selects_parcels():
+    df = fetch_reference("rsn", parcellation="Yan100", hemi="L", print_references=False,
+                         verbose=False)
+    assert df.shape[1] == 50 and all(c.startswith("hemi-L_") for c in df.columns)
+
+
+def test_fetch_reference_bilateral_unpairable_labels_raise():
+    """Used to warn and return the non-bilateral data."""
+    with pytest.raises(ValueError, match="cannot be paired"):
+        fetch_reference("rsn", parcellation="Schaefer100", bilateral=True,
+                        print_references=False, verbose=False)
+
+
+def test_fetch_reference_sets_on_flat_collection_raise():
+    with pytest.raises(TypeError, match="has no sets"):
+        fetch_reference("pet", parcellation="Yan100", collection="OnePerTarget",
+                        sets=["Dopamine"], print_references=False, verbose=False)
+    with pytest.raises(TypeError, match="has no weights"):
+        fetch_reference("pet", parcellation="Yan100", collection="OnePerTarget-Sets",
+                        set_top_n=2, print_references=False, verbose=False)
+
+
+def test_xsea_flat_collection_raises_clearly():
+    from nispace import xsea
+    y = fetch_reference("pet", parcellation="Yan100", maps={"target": "5HT1a"},
+                        print_references=False, verbose=False).iloc[:1]
+    with pytest.raises(ValueError, match="XSEA needs a collection with sets"):
+        xsea(x="pet", y=y, x_collection="OnePerTarget", parcellation="Yan100", n_perm=0,
+             plot=False, verbose=False)

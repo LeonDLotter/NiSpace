@@ -332,6 +332,26 @@ def test_get_exact_p_values_string_p_tails_requires_single_stat():
     assert p_tails == {"rho": "upper"}
 
 
+@pytest.mark.parametrize("p_tails, err, match", [
+    ("upper", ValueError, "only be a string if the method has one"),   # mlr: several stats
+    ({"r2": "upper"}, ValueError, r"missing: \['beta'"),
+    (["upper"], TypeError, "dict or string"),
+])
+def test_get_exact_p_values_invalid_p_tails_raise(p_tails, err, match):
+    """Used to warn and continue with the default tails."""
+    obs = {"r2": np.array([[0.5]]), "beta": np.array([[0.1]])}
+    nulls = [{"r2": np.array([[0.1]]), "beta": np.array([[0.0]])} for _ in range(5)]
+    with pytest.raises(err, match=match):
+        _get_exact_p_values("mlr", obs, nulls, p_tails=p_tails, verbose=False)
+
+
+def test_get_exact_p_values_unknown_tail_raises():
+    """Used to log an error and continue."""
+    with pytest.raises(ValueError, match="'two', 'upper',"):
+        _get_exact_p_values("pearson", {"rho": np.array([[0.5]])},
+                            [{"rho": np.array([[0.1]])}] * 5, p_tails="uper", verbose=False)
+
+
 def test_get_exact_p_values_xsea_abs_forces_upper_tail():
     colocs_obs = {"rho": np.array([[0.5]])}
     colocs_null = [{"rho": np.array([[0.1]])} for _ in range(10)]

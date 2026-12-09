@@ -13,9 +13,13 @@ get_normalized_colocalizations(), and copy()/to_pickle()/from_pickle()
 round-trips.
 """
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
+
+from scipy.stats import spearmanr
 
 from nispace import NiSpace
 
@@ -1180,20 +1184,140 @@ def test_init_rejects_unknown_kwargs(kwarg):
         NiSpace(x=pd.DataFrame(np.zeros((1, 3))), **{kwarg: False})
 
 
-@pytest.mark.parametrize("kwarg", ["Y_labels", "X_labels"])
-def test_plot_label_aliases_removed(synthetic_nispace, kwarg):
-    # former silent aliases of Y_maps / X_maps, removed in 0.1.0
-    with pytest.raises(TypeError, match=kwarg):
-        synthetic_nispace.plot(show=False, **{kwarg: "x"})
+# ==================================================================================================
+# Options on the fake parcellation: get_colocalizations(return_nulls=True) lookup, pooled_p values,
+# X_reduction in colocalize/permute, zy_matched, permute("sets") without XSEA, small-n messages
+# of transform_y
+# ==================================================================================================
+@pytest.fixture
+def nsp(fake_parcellation, fake_parc_data):
+    labels = fake_parc_data[1]
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(4, 24)), columns=labels, index=list("abcd"))
+    Y = pd.DataFrame(rng.normal(size=(5, 24)) + X.values[0], columns=labels,
+                     index=[f"y{i}" for i in range(5)])
+    n = NiSpace(x=X, y=Y, parcellation=fake_parcellation, verbose=False).fit()
+    n.colocalize("spearman")
+    return n
 
 
-def test_rank_array_alias_removed():
-    # former alias of rank1d, removed in 0.1.0
-    import nispace.stats.coloc as coloc
-    assert hasattr(coloc, "rank1d") and not hasattr(coloc, "rank_array")
+def _obs_z(nsp, X=None):
+    X = nsp._X if X is None else X
+    Y = nsp._Y
+    return np.arctanh(np.array([[spearmanr(Y.values[i], X.values[j])[0]
+                                 for j in range(X.shape[0])] for i in range(Y.shape[0])]))
 
 
-def test_get_colocalizations_get_nulls_renamed(synthetic_nispace):
-    # renamed to return_nulls in 0.1.0 (return_* = adds to the returned output)
-    with pytest.raises(TypeError, match="get_nulls"):
-        synthetic_nispace.get_colocalizations(get_nulls=True)
+# --- get_colocalizations(return_nulls=True) -------------------------------------------------
+
+def test_return_nulls_without_permutation_raises(nsp):
+    """Used to log an error and return the colocalizations alone (no tuple)."""
+    with pytest.raises(KeyError, match="no permutation results"):
+        nsp.get_colocalizations(return_nulls=True)
+
+
+def test_return_nulls_defaults_to_last_permutation(nsp):
+    nsp.permute("maps", maps_which="Y", n_perm=20, maps_method="random", pooled_p=False,
+                seed=1)
+    colocs, nulls = nsp.get_colocalizations(return_nulls=True)
+    _, nulls_explicit = nsp.get_colocalizations(return_nulls=True, nulls_permute_what="ymaps")
+    assert list(nulls) == list(colocs.columns)
+    for x in nulls:
+        pd.testing.assert_frame_equal(nulls[x], nulls_explicit[x])
+
+
+@pytest.mark.parametrize("what, match", [("xmaps", "not found"), ("pairs", "Pairs null")])
+def test_return_nulls_missing_raise(nsp, what, match):
+    """Missing nulls used to be logged and returned as None."""
+    nsp.permute("maps", maps_which="Y", n_perm=20, maps_method="random", seed=1)
+    with pytest.raises(KeyError, match=match):
+        nsp.get_colocalizations(return_nulls=True, nulls_permute_what=what)
+
+
+def test_plot_without_permutation_still_works(nsp):
+    """Missing nulls (now a KeyError in get_colocalizations) are caught: plot without them."""
+    import matplotlib.pyplot as plt
+    fig, ax, _ = nsp.plot(kind="categorical", plot_nulls=True)
+    assert [t.get_text() for t in ax.get_yticklabels()] == list("abcd")
+    plt.close("all")
+
+
+# --- pooled_p --------------------------------------------------------------------------------
+
+def test_pooled_p_median_matches_manual(nsp):
+    """Observed: median over Y of Fisher-z rho; p two-sided = 2 * min(upper, lower),
+    (1 + count) / (B + 1), against the stored pooled nulls."""
+    nsp.permute("maps", maps_which="Y", n_perm=200, maps_method="random", pooled_p="median",
+                seed=1)
+    p = nsp.get_p_values(pooled_p="median")
+    assert list(p.index) == ["median"]
+    obs = np.median(_obs_z(nsp), axis=0)
+    _, nulls = nsp.get_colocalizations(return_nulls=True, pooled_p="median")
+    for j, x in enumerate(p.columns):
+        null = nulls[x].to_numpy()[0]
+        upper = (1 + np.sum(null >= obs[j])) / (len(null) + 1)
+        lower = (1 + np.sum(null <= obs[j])) / (len(null) + 1)
+        np.testing.assert_allclose(p[x].iloc[0], min(1.0, 2 * min(upper, lower)), rtol=1e-6)
+
+
+@pytest.mark.parametrize("bad", ["medain", "max", 1.5])
+def test_pooled_p_invalid_raises(nsp, bad):
+    """An unknown value used to fall back to 'mean' silently."""
+    with pytest.raises(ValueError, match="pooled_p must be"):
+        nsp.permute("maps", maps_which="Y", n_perm=10, maps_method="random", pooled_p=bad,
+                    seed=1)
+
+
+def test_pooled_p_true_is_mean(nsp):
+    nsp.permute("maps", maps_which="Y", n_perm=10, maps_method="random", pooled_p=True, seed=1)
+    assert list(nsp.get_p_values(pooled_p="mean").index) == ["mean"]
+
+
+# --- X_reduction -------------------------------------------------------------------------------
+
+def test_x_reduction_colocalize_and_permute(nsp):
+    nsp.reduce_x("pca", n_components=2)
+    Xr = nsp.get_x(X_reduction="pca")
+    nsp.colocalize("spearman", X_reduction="pca")
+    colocs = nsp.get_colocalizations(X_reduction="pca")
+    np.testing.assert_allclose(colocs.to_numpy(), _obs_z(nsp, Xr), atol=1e-5)
+    nsp.permute("maps", maps_which="Y", n_perm=20, maps_method="random", X_reduction="pca",
+                pooled_p=False, seed=2)
+    p = nsp.get_p_values(X_reduction="pca")
+    assert list(p.columns) == list(Xr.index) and p.shape == (5, 2)
+    assert np.isfinite(p.to_numpy()).all()
+
+
+# --- zy_matched / sets ---------------------------------------------------------------------------
+
+def test_zy_matched_count_mismatch_raises(fake_parcellation, fake_parc_data):
+    """Used to log an error and silently skip the Z regression."""
+    labels = fake_parc_data[1]
+    rng = np.random.default_rng(1)
+    X, Y, Z = (pd.DataFrame(rng.normal(size=(n, 24)), columns=labels) for n in (2, 3, 2))
+    nsp = NiSpace(x=X, y=Y, z=Z, parcellation=fake_parcellation, verbose=False).fit()
+    with pytest.raises(ValueError, match="got 2 Z maps for 3 Y maps"):
+        nsp.colocalize("spearman", regress_z=True, zy_matched=True)
+
+
+def test_permute_sets_without_xsea_raises(nsp):
+    """Used to warn and run without the set permutation."""
+    with pytest.raises(ValueError, match=r"run colocalize\(..., xsea=True\) first"):
+        nsp.permute("sets", n_perm=10, seed=1)
+
+
+# --- transform_y small reference groups -------------------------------------------------------
+
+@pytest.mark.parametrize("n_ref, level", [(10, logging.WARNING), (25, logging.INFO)])
+@pytest.mark.parametrize("transform, name", [("centile(a,b)", "centile"),
+                                             ("rzscore(a,b)", "rzscore")])
+def test_transform_y_small_reference_group_messages(n_ref, level, transform, name, caplog):
+    rng = np.random.default_rng(0)
+    n = n_ref + 5
+    Y = pd.DataFrame(rng.normal(size=(n, 10)), columns=[f"p{i}" for i in range(10)])
+    groups = np.array(["a"] * 5 + ["b"] * n_ref)
+    nsp = NiSpace(x=Y.iloc[:2], y=Y, standardize=False, verbose=False).fit()
+    with caplog.at_level(logging.INFO, logger="nispace"):
+        nsp.transform_y(transform, groups=groups, verbose=True)
+    msgs = [r for r in caplog.records if r.getMessage().startswith(f"{name}: reference group")]
+    assert len(msgs) == 1 and msgs[0].levelno == level and f"n={n_ref}" in msgs[0].getMessage()

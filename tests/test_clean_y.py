@@ -309,14 +309,36 @@ def test_clean_y_within_custom_array_shared_map(rng):
     assert did is True
 
 
-def test_clean_y_within_parcel_mismatch_leaves_y_unchanged(rng):
+def test_clean_y_within_bad_covariates_raise(rng):
+    """Used to log an error and return Y without the regression."""
     n_maps, n_parcels = 4, 6
     Y = rng.normal(size=(n_maps, n_parcels))
-    cov_bad = rng.normal(size=(1, n_parcels + 1))  # wrong parcel count
+    args = (None, n_maps, n_parcels)
+    with pytest.raises(ValueError, match="7 parcels, Y data has 6"):
+        _clean_y_within(Y, rng.normal(size=(1, n_parcels + 1)), *args, False, 1, np.float32, False)
+    with pytest.raises(ValueError, match="within_y_specific"):
+        _clean_y_within(Y, rng.normal(size=(2, n_parcels)), *args, True, 1, np.float32, False)
+    with pytest.raises(ValueError, match="'gm' not defined"):
+        _clean_y_within(Y, "gm", *args, False, 1, np.float32, False)
 
-    Y_out, used_z, did = _clean_y_within(Y.copy(), cov_bad, None, n_maps, n_parcels, False, 1, np.float32, False)
-    assert did is False
-    assert np.array_equal(Y_out, Y.astype(np.float32))
+
+def test_clean_y_regression_and_its_covariates_must_match(rng):
+    """A regression in `how` without covariates was skipped (one warning if nothing ran);
+    covariates or options of a regression not in `how` were ignored."""
+    nsp = _nsp_for_steps(rng)
+    cov_w = rng.normal(size=nsp._Y.shape[1])
+    cov_b = rng.normal(size=nsp._Y.shape[0])
+    with pytest.raises(ValueError, match="'within' but covariates_within is None"):
+        nsp.clean_y("within", covariates_between=cov_b)
+    with pytest.raises(ValueError, match="'between' but covariates_between is None"):
+        nsp.clean_y(["within", "between"], covariates_within=cov_w)
+    for kw in (dict(covariates_within=cov_w), dict(within_y_specific=True)):
+        with pytest.raises(TypeError, match=f"{next(iter(kw))} only apply"):
+            nsp.clean_y("between", covariates_between=cov_b, **kw)
+    for kw in (dict(covariates_between=cov_b), dict(protect=cov_b),
+               dict(plot_design_between=True)):
+        with pytest.raises(TypeError, match=f"{next(iter(kw))} only apply"):
+            nsp.clean_y("within", covariates_within=cov_w, **kw)
 
 
 def test_clean_y_within_y_specific_matches_manual(rng):

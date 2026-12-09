@@ -598,37 +598,68 @@ def apply_collection(data: pd.DataFrame, collection: pd.DataFrame):
 
 def _filter_maps(maps_avail: List[str], 
                  maps: Union[str, List[str], Dict[str, Union[str, list]]]) -> List[Path]:
-    
-    def matches_filters(map_name: str, filters: Dict[str, Union[str, List[str]]]) -> bool:
+    """Select map IDs by substring (str/list) or by entity filters (dict); see
+    :func:`fetch_reference`."""
+    import operator, re
+    _ops = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt,
+            "==": operator.eq, "": operator.eq}
+
+    def _entities(map_name):
+        # "target-D23_tracer-flb457_n-55" -> {"target": "D23", "tracer": "flb457", "n": "55"}
+        return {k.lower(): v for k, _, v in (p.partition("-") for p in map_name.split("_")) if v}
+
+    def _n_condition(value):
+        m = re.fullmatch(r"\s*(>=|<=|>|<|==)?\s*(\d+)\s*", str(value))
+        if m is None:
+            lgr.critical_raise(f"maps filter 'n': cannot read {value!r}; use a number or a "
+                               "comparison such as '>20' or '<=50'.", ValueError)
+        return _ops[m.group(1) or ""], int(m.group(2))
+
+    def matches_filters(map_name, filters):
+        ents = _entities(map_name)
         for filter_name, filter_content in filters.items():
-            if filter_content not in [None, False, "", []]:
-                if isinstance(filter_content, (str, int)):
-                    filter_content = [filter_content]
-                filter_content = list(map(str, filter_content))
-                if filter_name == "n" and filter_content[0].startswith(">"):
-                    try:
-                        filter_n = int(filter_content[0].replace(">", ""))
-                        n_value = int(_file_desc(map_name, 2))
-                        if n_value <= filter_n:
-                            return False
-                    except (ValueError, IndexError):
-                        continue  # Skip this filter if parsing fails
-                else:
-                    if not any(f"{filter_name}-{content}".lower() in map_name.lower() 
-                               for content in filter_content):
-                        return False
+            if filter_content is None or filter_content is False \
+                    or (isinstance(filter_content, (str, list, tuple, set)) and len(filter_content) == 0):
+                continue
+            if isinstance(filter_content, (str, int)):
+                filter_content = [filter_content]
+            key = str(filter_name).lower()
+            value = ents.get(key)
+            if value is None:
+                return False
+            if key == "n":
+                if not value.isdigit():
+                    return False
+                if not any(op(int(value), thr) for op, thr in map(_n_condition, filter_content)):
+                    return False
+            # entity values match by prefix, case-insensitive ({"target": "5HT1"}: 5HT1a, 5HT1b)
+            elif not any(value.lower().startswith(str(c).lower()) for c in filter_content):
+                return False
         return True
 
     if isinstance(maps, str):
         maps = [maps]
-    if isinstance(maps, list):
-        maps = list(set(maps))
-        filtered_maps = [f for f in maps_avail if any(map_str in f for map_str in maps)]
+    if isinstance(maps, (list, tuple, set)):
+        # an exact map ID selects only that map (maps=["VIP"]: not also SVIP, VIPR1, ...);
+        # other entries match as substrings (maps=["D23"]: all D2/3 maps)
+        avail = set(maps_avail)
+        selected = set()
+        for map_str in dict.fromkeys(maps):
+            if map_str in avail:
+                selected.add(map_str)
+            else:
+                hits = [f for f in maps_avail if map_str in f]
+                if len(hits) > 1:
+                    lgr.info(f"maps: '{map_str}' (substring) selected {len(hits)} maps: "
+                             f"{hits[:10]}{' ...' if len(hits) > 10 else ''}")
+                selected.update(hits)
+        filtered_maps = [f for f in maps_avail if f in selected]
     elif isinstance(maps, dict):
         filtered_maps = [f for f in maps_avail if matches_filters(f, maps)]
     else:
-        filtered_maps = maps_avail
-        
+        lgr.critical_raise(f"'maps' must be a str, a list of str or a dict of entity filters, "
+                           f"got {type(maps).__name__}.", TypeError)
+
     return filtered_maps
 
 
@@ -752,6 +783,24 @@ def _apply_collection_filter(#dataset: str,
         ]
         collection_df = collection_df[collection_df["map"].isin(filtered_map_files)]
     
+    # filters that the collection cannot serve raise instead of being skipped
+    _need_set = {"set_size_range": set_size_range, "set_specificity": set_specificity,
+                 "set_top_n": set_top_n, "weight_quantile": weight_quantile}
+    _need_weight = {"weight_range": weight_range, "weight_quantile": weight_quantile,
+                    "set_top_n": set_top_n}
+    _no_set = [k for k, v in _need_set.items() if v is not None and "set" not in collection_df]
+    _no_weight = [k for k, v in _need_weight.items()
+                  if v is not None and "weight" not in collection_df]
+    if _no_set or _no_weight:
+        lgr.critical_raise(
+            f"{sorted(set(_no_set + _no_weight))} cannot be applied: the collection has no "
+            f"{' and no '.join(c for c, m in [('sets', _no_set), ('weights', _no_weight)] if m)}"
+            f" (columns: {list(collection_df.columns)}).", TypeError)
+    if set_size_range is not None and (not isinstance(set_size_range, (tuple, list))
+                                       or len(set_size_range) != 2):
+        lgr.critical_raise(f"'set_size_range' must be a (min, max) tuple, got {set_size_range!r}.",
+                           TypeError)
+
     # Apply
     if set_specificity is not None:
         n_sets = len(collection_df["set"].unique())
@@ -766,62 +815,52 @@ def _apply_collection_filter(#dataset: str,
     
     # Apply weight quantile filter
     if weight_quantile is not None:
-        if "weight" not in collection_df.columns:
-            lgr.warning("Collection does not seem to contain weights, will not apply weight filter.")
-        else:
-            # transform/nlargest, not groupby().apply(): pandas >= 3 no longer passes the
-            # grouping column to apply(), which dropped the 'set' column
-            _q = (collection_df.groupby("set", sort=False)["weight"]
-                  .transform(lambda w: w.quantile(weight_quantile)))
-            collection_df = collection_df[collection_df["weight"] >= _q].reset_index(drop=True)
-            lgr.info(f"Filtered to maps with weights >= quantile {weight_quantile} within each set.")
+        # transform/nlargest, not groupby().apply(): pandas >= 3 no longer passes the
+        # grouping column to apply(), which dropped the 'set' column
+        _q = (collection_df.groupby("set", sort=False)["weight"]
+              .transform(lambda w: w.quantile(weight_quantile)))
+        collection_df = collection_df[collection_df["weight"] >= _q].reset_index(drop=True)
+        lgr.info(f"Filtered to maps with weights >= quantile {weight_quantile} within each set.")
 
     # Apply top-n filter
     if set_top_n is not None:
-        if "weight" not in collection_df.columns:
-            lgr.warning("Collection does not seem to contain weights, will not apply set_top_n filter.")
-        else:
-            _keep = (collection_df.groupby("set", sort=False)["weight"]
-                     .nlargest(set_top_n).index.get_level_values(-1))
-            collection_df = collection_df.loc[_keep].reset_index(drop=True)
-            lgr.info(f"Filtered to the top {set_top_n} maps by weight within each set.")
-            
+        _keep = (collection_df.groupby("set", sort=False)["weight"]
+                 .nlargest(set_top_n).index.get_level_values(-1))
+        collection_df = collection_df.loc[_keep].reset_index(drop=True)
+        lgr.info(f"Filtered to the top {set_top_n} maps by weight within each set.")
+        
     # Apply absolute weight filter
     if weight_range is not None:
-        if "weight" not in collection_df.columns:
-            lgr.warning("Collection does not seem to contain weights, will not apply weight filter.")
-        else:
-            weight_range = [
-                x if x is not None else x_ 
-                for x, x_ 
-                in zip(weight_range, (-np.inf, np.inf))
-            ]
-            collection_df = collection_df[collection_df["weight"].between(*weight_range, inclusive="both")]
-            collection_df = collection_df.reset_index(drop=True)
-            lgr.info(f"Filtered to {len(collection_df['set'].unique())} collection sets with weights between "
-                    f"{weight_range[0]} and {weight_range[1]}.")
+        weight_range = [
+            x if x is not None else x_ 
+            for x, x_ 
+            in zip(weight_range, (-np.inf, np.inf))
+        ]
+        collection_df = collection_df[collection_df["weight"].between(*weight_range, inclusive="both")]
+        collection_df = collection_df.reset_index(drop=True)
+        lgr.info(f"Filtered to {len(collection_df)} collection entries with weights between "
+                 f"{weight_range[0]} and {weight_range[1]}.")
         
     # Apply size filter
     if set_size_range is not None:
-        if "set" in collection_df.columns and isinstance(set_size_range, (tuple, list)):
-            set_size_range = [
-                x if x is not None else x_ 
-                for x, x_ 
-                in zip(set_size_range, (1, np.inf))
-            ]
-            collection_df = (
-                collection_df
-                .groupby("set", sort=False)
-                .filter(lambda x: set_size_range[0] <= x.shape[0] <= set_size_range[1]) 
-                .reset_index(drop=True)  
-            )
-            n_sets = len(collection_df["set"].unique())
-            if n_sets == 0:
-                lgr.critical_raise(f"No collection sets found with between {set_size_range[0]} and "
-                                   f"{set_size_range[1]} maps. Adjust the 'set_size_range' parameter.",
-                                   ValueError)
-            lgr.info(f"Filtered to {n_sets} collection sets with between "
-                     f"{set_size_range[0]} and {set_size_range[1]} maps.")
+        set_size_range = [
+            x if x is not None else x_ 
+            for x, x_ 
+            in zip(set_size_range, (1, np.inf))
+        ]
+        collection_df = (
+            collection_df
+            .groupby("set", sort=False)
+            .filter(lambda x: set_size_range[0] <= x.shape[0] <= set_size_range[1]) 
+            .reset_index(drop=True)  
+        )
+        n_sets = len(collection_df["set"].unique())
+        if n_sets == 0:
+            lgr.critical_raise(f"No collection sets found with between {set_size_range[0]} and "
+                               f"{set_size_range[1]} maps. Adjust the 'set_size_range' parameter.",
+                               ValueError)
+        lgr.info(f"Filtered to {n_sets} collection sets with between "
+                 f"{set_size_range[0]} and {set_size_range[1]} maps.")
 
     # the returned maps follow every filter above (order kept)
     _kept = set(collection_df["map"])
@@ -1027,9 +1066,15 @@ def fetch_reference(dataset: str,
         Name of an integrated reference dataset (e.g. ``"pet"``, ``"mrna"``,
         ``"enigma"``). See ``fetch_collection``/the online docs for the full list.
     maps : str, list of str, or dict, optional
-        Restrict to a subset of map IDs. A string/list is matched as a substring
-        against available map names; a dict is matched as ``{filter_name: value(s)}``
-        filters (e.g. ``{"n": ">20"}`` on sample size). ``None`` keeps all maps.
+        Restrict to a subset of map IDs. A string/list entry that is an exact map ID
+        selects only that map (``maps=["VIP"]`` gives VIP, not also SVIP or VIPR1);
+        other entries match as substrings of the map IDs (``maps="D23"`` gives every
+        D2/3 map). A dict filters by the entities of the map IDs
+        (``"target-D23_tracer-flb457_n-55_..."``), ``{entity: value(s)}``: values match
+        the start of the entity value, case-insensitive (``{"target": "5HT1"}`` selects
+        5HT1a and 5HT1b), several values of one entity are alternatives, several
+        entities must all match; ``"n"`` takes a number or a comparison (``{"n": ">20"}``,
+        ``{"n": "<=50"}``). Maps without the entity are left out. ``None`` keeps all maps.
     space : str, optional
         Template space for the raw map images (only used when `parcellation` is
         None). Auto-selected (preferring the package's default volumetric, then
@@ -1074,9 +1119,8 @@ def fetch_reference(dataset: str,
         If True (and `parcellation` is symmetric), average matched left/right
         columns into single bilateral parcels. Only meaningful with `parcellation`.
     hemi : str or list of str, optional
-        Restrict to one hemisphere (``"L"`` or ``"R"``). For parcellated data,
-        keeps only columns with the matching ``hemi-*`` label prefix; has no
-        effect on raw image paths.
+        Restrict parcellated data to one hemisphere (``"L"`` or ``"R"``): keeps only
+        columns with the matching ``hemi-*`` label prefix. Needs `parcellation`.
     standardize_parcellated : bool, default False
         If True, z-score parcellated data across maps (forwarded to
         :func:`~nispace.stats.misc.zscore_df`). Only used with `parcellation`.
@@ -1117,10 +1161,15 @@ def fetch_reference(dataset: str,
     ------
     ValueError
         If `dataset` is not a registered dataset, requires a parcellation but none
-        is given, or `space`/`collection`/`sets`/`bilateral` don't match what's
-        available for the dataset.
+        is given, `space`/`collection`/`sets` don't match what's available for the
+        dataset, `hemi` is not 'L'/'R', or the parcels cannot be split (`hemi`) or
+        paired (`bilateral`) by their 'hemi-L_'/'hemi-R_' labels.
     TypeError
-        If `dataset` is not a string.
+        If `dataset` or `collection` is not a string, or an option does not apply:
+        set filters (`sets`, `set_size_range`, `weight_*`, `set_top_n`,
+        `set_specificity`) without a collection that has sets (and weights) or
+        `set_by`; `bilateral`, one-hemisphere `hemi` or `standardize_parcellated`
+        without `parcellation`.
     """
     verbose = set_log(lgr, verbose)
 
@@ -1132,7 +1181,17 @@ def fetch_reference(dataset: str,
         else:
             parcellation = parcellation._name
     elif bilateral and parcellation is None:
-        lgr.warning("bilateral=True has no effect without a parcellation.")
+        lgr.critical_raise("bilateral=True averages parcellated data across hemispheres and "
+                           "needs a 'parcellation'.", TypeError)
+    if hemi is not None:
+        _hemi_set = set([hemi] if isinstance(hemi, str) else list(hemi))
+        if not _hemi_set or not _hemi_set <= {"L", "R"}:
+            lgr.critical_raise(f"'hemi' must be 'L', 'R' or ['L', 'R'], got {hemi!r}.", ValueError)
+        if parcellation is None and _hemi_set != {"L", "R"}:
+            lgr.critical_raise(f"hemi={hemi!r} selects parcels of parcellated data and needs a "
+                               "'parcellation'.", TypeError)
+    if standardize_parcellated and parcellation is None:
+        lgr.critical_raise("standardize_parcellated=True needs a 'parcellation'.", TypeError)
 
     if collection is not None and not isinstance(collection, str):
         lgr.critical_raise(
@@ -1256,6 +1315,12 @@ def fetch_reference(dataset: str,
         set_top_n=set_top_n,
         set_specificity=set_specificity,
     )
+    if not collection and not set_by:
+        _given = [k for k, v in set_filter_kwargs.items() if v is not None]
+        if _given:
+            lgr.critical_raise(
+                f"{_given} filter collection sets and need 'collection' (a collection with sets) "
+                "or 'set_by'.", TypeError)
     if collection:
         collection_df, maps_avail = fetch_collection(
             collection,
@@ -1285,7 +1350,10 @@ def fetch_reference(dataset: str,
     # Filter by 'sets'
     if sets is not None:
         if collection_df is None or "set" not in collection_df.columns:
-            lgr.warning(f"'sets={sets}' filter ignored: no collection with sets is loaded.")
+            lgr.critical_raise(
+                f"'sets={sets}' needs a collection with sets ('collection' or 'set_by'); "
+                + ("none is loaded." if collection_df is None
+                   else f"collection '{collection}' has no sets."), TypeError)
         else:
             if isinstance(sets, str):
                 sets = [sets]
@@ -1322,11 +1390,11 @@ def fetch_reference(dataset: str,
                 data.columns.tolist()
             )
             if not ok:
-                lgr.warning(
-                    f"Bilateral averaging: label matching failed "
-                    f"({len(unmatched)} unmatched label(s): {unmatched[:5]}). "
-                    "Returning non-bilateral data."
-                )
+                lgr.critical_raise(
+                    f"bilateral=True: the parcels of '{parcellation}' cannot be paired across "
+                    f"hemispheres by label ({len(unmatched)} unmatched label(s), e.g. "
+                    f"{unmatched[:5]}). Use a symmetric parcellation or bilateral=False.",
+                    ValueError)
             else:
                 N_before = data.shape[1]
                 lh_vals = data.iloc[:, lh_idc].values
@@ -1367,27 +1435,17 @@ def fetch_reference(dataset: str,
                 ]))
         
     # Hemisphere filter
-    if hemi is not None:
-        _hemi_set = set([hemi] if isinstance(hemi, str) else list(hemi))
-        if not _hemi_set >= {"L", "R"}:
-            _h_keep = next(iter(_hemi_set), None)
-            if _h_keep in ("L", "R"):
-                if isinstance(data, pd.DataFrame):
-                    _prefix = "hemi-L_" if _h_keep == "L" else "hemi-R_"
-                    _keep_cols = [c for c in data.columns if str(c).startswith(_prefix)]
-                    if _keep_cols:
-                        data = data[_keep_cols]
-                        lgr.info(f"hemi='{_h_keep}': kept {len(_keep_cols)} parcels.")
-                    else:
-                        lgr.warning(
-                            f"hemi='{_h_keep}': no columns with prefix '{_prefix}' found. "
-                            "Returning all columns."
-                        )
-                else:
-                    lgr.warning(
-                        f"hemi='{_h_keep}' filtering is only supported for parcellated data "
-                        "(parcellation= must be set). Full images returned."
-                    )
+    # (values checked at the top: 'L', 'R' or both; one hemisphere only with a parcellation)
+    if hemi is not None and _hemi_set != {"L", "R"}:
+        _h_keep = next(iter(_hemi_set))
+        _prefix = f"hemi-{_h_keep}_"
+        _keep_cols = [c for c in data.columns if str(c).startswith(_prefix)]
+        if not _keep_cols:
+            lgr.critical_raise(
+                f"hemi='{_h_keep}': no parcel of '{parcellation}' has a '{_prefix}' label "
+                "prefix, so the hemisphere cannot be selected.", ValueError)
+        data = data[_keep_cols]
+        lgr.info(f"hemi='{_h_keep}': kept {len(_keep_cols)} parcels.")
 
     # Print references / return per-map info
     if return_metadata or print_references:

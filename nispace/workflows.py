@@ -12,7 +12,7 @@ from . import NiSpace
 from .utils.utils import set_log, _resolve_renamed, _check_kwargs
 from .core.constants import _PARC_DEFAULT
 from .core.colocalize import _check_coloc_method, _coloc_options
-from .datasets import fetch_reference, reference_lib, _check_parcellation
+from .datasets import fetch_reference, fetch_collection, reference_lib, _check_parcellation
 from .io import parcellate_data
 
 
@@ -243,7 +243,8 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
 
         # y
         if y is None:
-            lgr.error("You must provide 'y' data: (list) of volumetric/surface or pre-parcellated data!")
+            lgr.critical_raise("You must provide 'y' data: (list) of volumetric/surface or "
+                               "pre-parcellated data, or a fitted 'nispace_object'!", ValueError)
 
         # x
         if isinstance(x, str):
@@ -259,12 +260,24 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
                     if x_collection is not None:
                         lgr.info(f"Using default {'set ' if xsea else ''}collection "
                                  f"'{x_collection}'.")
+                if xsea and x_collection is not None and "set_by" not in fetch_x_kwargs:
+                    _coll = fetch_collection(x_collection, x, verbose=False)
+                    if "set" not in _coll.columns:
+                        _set_colls = [c for c in reference_lib[x].get("collection", {})
+                                      if c.endswith("-Sets")]
+                        lgr.critical_raise(
+                            f"XSEA needs a collection with sets; collection '{x_collection}' of "
+                            f"'{x}' has none. Choose a set collection"
+                            + (f" (e.g. {_set_colls})" if _set_colls else "")
+                            + " or group the maps with fetch_x_kwargs={'set_by': <entity>}.",
+                            ValueError)
                 fetch_x_kwargs = dict(
                     dataset=x,
                     collection=x_collection,
                     standardize_parcellated=False,
                     parcellation=parc_integrated,
-                    hemi=parcellation_hemi,
+                    # hemisphere selection of raw images happens when they are parcellated
+                    hemi=parcellation_hemi if parc_integrated is not None else None,
                     verbose=verbose,
                     **({"set_size_range": (2, None)} if xsea and x_collection is not None else {})
                 ) | fetch_x_kwargs
@@ -274,7 +287,8 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
                 else:
                     null_maps = None
             else:
-                lgr.error(f"'x' must be one of: '{list(reference_lib.keys())}' not '{x}'!")
+                lgr.critical_raise(f"'x' must be a reference dataset ({list(reference_lib.keys())}), "
+                                   f"a table or images; got '{x}'.", ValueError)
         else:
             null_maps = None
 

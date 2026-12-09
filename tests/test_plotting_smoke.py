@@ -61,10 +61,15 @@ def test_plot_categorical_coloc_values_returns_figure(permuted_nispace):
 
 def test_plot_categorical_p_values(permuted_nispace):
     fig, ax, plot = permuted_nispace.plot(kind="categorical", values="p", show=False, verbose=False)
-    assert isinstance(fig, plt.Figure)
+    assert "log_{10}(p)" in ax.get_xlabel()
+    # -log10(p) on the value axis: the smallest p sets the upper end
+    p = permuted_nispace.get_p_values(verbose=False).to_numpy()
+    assert ax.get_xlim()[1] >= -np.log10(p.min())
 
 
 def test_plot_categorical_z_values_requires_normalize_first(permuted_nispace):
+    with pytest.raises(KeyError, match="normalize_colocalizations"):
+        permuted_nispace.plot(kind="categorical", values="z", show=False, verbose=False)
     permuted_nispace.normalize_colocalizations(verbose=False)
     fig, ax, plot = permuted_nispace.plot(kind="categorical", values="z", show=False, verbose=False)
     assert isinstance(fig, plt.Figure)
@@ -88,9 +93,12 @@ def test_plot_unknown_kind_raises_before_auto(permuted_nispace):
 
 def test_plot_categorical_sort_by_truncates_with_n_categories(permuted_nispace):
     fig, ax, plot = permuted_nispace.plot(
-        kind="categorical", sort_by="coloc", n_categories=2, show=False, verbose=False
+        kind="categorical", sort_by="abs_coloc", n_categories=2, show=False, verbose=False
     )
-    assert isinstance(fig, plt.Figure)
+    coloc = permuted_nispace.get_colocalizations().iloc[0]
+    expected = list(coloc.abs().sort_values(ascending=False).index[:2])
+    assert expected[0] != coloc.index[0]  # the order changes
+    assert [t.get_text() for t in ax.get_yticklabels()] == expected
 
 
 def test_plot_before_any_permute_degrades_gracefully(unpermuted_nispace):
@@ -121,3 +129,11 @@ def test_data_to_volume_matches_per_label_assignment():
         np.testing.assert_array_equal(out, expected)
     assert np.isnan(_data_to_volume([], ref, labels).get_fdata()).all()
 
+
+
+def test_plot_passed_nulls_must_be_a_dict(permuted_nispace):
+    """A wrong nulls_dict used to be logged and dropped (plot without nulls)."""
+    colocs = permuted_nispace.get_colocalizations(force_dict=True)
+    with pytest.raises(TypeError, match="null colocalizations as dict"):
+        permuted_nispace.plot(kind="categorical", colocalizations_dict=colocs,
+                              nulls_dict=[1, 2], show=False, verbose=False)

@@ -14,8 +14,7 @@ import pytest
 
 from nispace.utils import utils_datasets
 from nispace.utils.utils_datasets import (
-    calculate_md5_hash, calculate_sha256_hash, _get_file_ext,
-    _compress_nifti, _compress_gifti, download,
+    calculate_md5_hash, calculate_sha256_hash, _get_file_ext, download,
 )
 
 
@@ -44,39 +43,6 @@ def test_calculate_sha256_hash_matches_hashlib(tmp_path):
 ])
 def test_get_file_ext(remote, expected):
     assert _get_file_ext(remote) == expected
-
-
-# ── _compress_nifti / _compress_gifti ────────────────────────────────────
-
-def test_compress_gifti_roundtrips_data(tmp_path, rng):
-    darray = nib.gifti.GiftiDataArray(rng.normal(size=10).astype(np.float32))
-    gii = nib.GiftiImage(darrays=[darray])
-    src = tmp_path / "src.gii"
-    dst = tmp_path / "dst.gii"
-    gii.to_filename(str(src))
-
-    _compress_gifti(str(src), str(dst))
-    loaded = nib.load(str(dst))
-    np.testing.assert_allclose(loaded.agg_data(), gii.agg_data())
-
-
-def test_compress_nifti_dtype_param_shrinks_stored_dtype(tmp_path, rng):
-    """Regression test: `_compress_nifti(dtype=np.float32)` used to cast the
-    in-memory array to float32 (`img.get_fdata().astype(dtype)`), but then
-    call `image.new_img_like(img, img_dat, copy_header=True)`, which copies
-    the *original* header -- including its float64 on-disk storage dtype --
-    straight through, silently overriding the cast. Fixed by explicitly
-    calling `img.header.set_data_dtype(dtype)` before saving."""
-    arr = rng.normal(size=(5, 5, 5)).astype(np.float64)
-    img = nib.Nifti1Image(arr, affine=np.eye(4))
-    src = tmp_path / "src.nii.gz"
-    dst = tmp_path / "dst.nii.gz"
-    img.to_filename(str(src))
-
-    _compress_nifti(str(src), str(dst), dtype=np.float32)
-    loaded = nib.load(str(dst))
-    np.testing.assert_allclose(loaded.get_fdata(), arr, atol=1e-5)
-    assert loaded.get_data_dtype() == np.float32
 
 
 # ── download: written to a temporary file, moved into place only when complete ──
@@ -160,16 +126,3 @@ def test_load_img_override_format_does_not_touch_the_file(tmp_path):
     np.testing.assert_array_equal(
         load_img(tmp_path / "c.download", override_file_format=".gii").agg_data(), np.arange(4))
     assert (tmp_path / "c.download").exists() and not (tmp_path / "c.gii").exists()
-
-
-def test_compress_nifti_falls_back_to_uncompressed(tmp_path):
-    # the .nii.gz attempt renamed the file, so the .nii fallback could never find it
-    import nibabel as nib
-    from nispace.utils.utils_datasets import _compress_nifti
-    arr = np.arange(8, dtype=np.float64).reshape(2, 2, 2)
-    nib.save(nib.Nifti1Image(arr, np.eye(4)), tmp_path / "u.nii")
-    (tmp_path / "u.nii").rename(tmp_path / "u.raw")
-    _compress_nifti(tmp_path / "u.raw", tmp_path / "out.nii.gz")
-    out = nib.load(tmp_path / "out.nii.gz")
-    np.testing.assert_array_equal(out.get_fdata(), arr)
-    assert out.get_data_dtype() == np.float32

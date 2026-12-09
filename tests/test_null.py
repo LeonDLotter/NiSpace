@@ -1,12 +1,7 @@
-"""Tests for null map generation functions:
-- nulls_random (moved from test_parcellation_null.py)
-- nulls_moran
-- nulls_variomoran
-- compute_mem / moran_randomization (from _brainspace_moran.py)
-
-All tests use synthetic data only — no data-repo access, no external BrainSpace
-dependency (MoranRandomization is a bundled pure-numpy/scipy copy).
-"""
+"""Null map generation: the methods' shared contract and spatial autocorrelation
+(nulls_random, nulls_moran, nulls_variomoran, nulls_burt2018, nulls_burt2020), the bundled
+BrainSpace Moran code (compute_mem / moran_randomization), generate_null_maps requirements and
+the Moran fit-once path. Synthetic data only, no data-repo access."""
 
 import numpy as np
 import pytest
@@ -59,41 +54,12 @@ def white_noise_map(rng):
 # nulls_random
 # ---------------------------------------------------------------------------
 
-def test_nulls_random_output_shape(rng):
-    x = rng.standard_normal(50).astype(np.float32)
-    nulls = nulls_random(x, n_nulls=30, seed=0)
-    assert nulls.shape == (30, 50)
-
-
 def test_nulls_random_each_row_is_permutation(rng):
     x = rng.standard_normal(40).astype(np.float32)
     nulls = nulls_random(x, n_nulls=20, seed=1)
     x_sorted = np.sort(x)
     for row in nulls:
         np.testing.assert_array_equal(np.sort(row), x_sorted)
-
-
-def test_nulls_random_nan_positions_preserved():
-    x = np.array([1.0, 2.0, np.nan, 4.0, 5.0, np.nan], dtype=np.float32)
-    nulls = nulls_random(x, n_nulls=10, seed=0)
-    assert nulls.shape == (10, 6)
-    assert np.all(np.isnan(nulls[:, 2]))
-    assert np.all(np.isnan(nulls[:, 5]))
-    assert np.all(np.isfinite(nulls[:, [0, 1, 3, 4]]))
-
-
-def test_nulls_random_reproducible_with_same_seed(rng):
-    x = rng.standard_normal(30).astype(np.float32)
-    a = nulls_random(x, n_nulls=10, seed=99)
-    b = nulls_random(x, n_nulls=10, seed=99)
-    np.testing.assert_array_equal(a, b)
-
-
-def test_nulls_random_different_seeds_differ(rng):
-    x = rng.standard_normal(30).astype(np.float32)
-    a = nulls_random(x, n_nulls=10, seed=1)
-    b = nulls_random(x, n_nulls=10, seed=2)
-    assert not np.array_equal(a, b)
 
 
 def test_nulls_random_ignores_dist_mat(rng):
@@ -176,26 +142,6 @@ def _make_W_mem(dist_mat):
     return mem, mev
 
 
-def test_moran_randomization_output_shape(linear_dist_mat, smooth_map):
-    mem, mev = _make_W_mem(linear_dist_mat)
-    out = moran_randomization(smooth_map, mem, mev, n_nulls=25, seed=0)
-    assert out.shape == (25, len(smooth_map))
-
-
-def test_moran_randomization_reproducible(linear_dist_mat, smooth_map):
-    mem, mev = _make_W_mem(linear_dist_mat)
-    a = moran_randomization(smooth_map, mem, mev, n_nulls=10, seed=5)
-    b = moran_randomization(smooth_map, mem, mev, n_nulls=10, seed=5)
-    np.testing.assert_array_equal(a, b)
-
-
-def test_moran_randomization_different_seeds_differ(linear_dist_mat, smooth_map):
-    mem, mev = _make_W_mem(linear_dist_mat)
-    a = moran_randomization(smooth_map, mem, mev, n_nulls=10, seed=1)
-    b = moran_randomization(smooth_map, mem, mev, n_nulls=10, seed=2)
-    assert not np.array_equal(a, b)
-
-
 def test_moran_randomization_pair_procedure_shape(linear_dist_mat, smooth_map):
     mem, mev = _make_W_mem(linear_dist_mat)
     out = moran_randomization(smooth_map, mem, mev, n_nulls=10,
@@ -228,66 +174,58 @@ def test_moran_randomization_joint_output_shape(linear_dist_mat):
 
 
 # ---------------------------------------------------------------------------
-# nulls_moran
+# all null methods: shared contract, and spatial autocorrelation
 # ---------------------------------------------------------------------------
 
-def test_nulls_moran_output_shape(linear_dist_mat, smooth_map):
-    nulls = nulls_moran(smooth_map, linear_dist_mat, n_nulls=20, seed=0)
-    assert nulls.shape == (20, len(smooth_map))
+_burt2020 = pytest.param(nulls_burt2020, marks=requires_brainsmash, id="burt2020")
+NULL_FUNS = [pytest.param(nulls_random, id="random"), pytest.param(nulls_moran, id="moran"),
+             pytest.param(nulls_variomoran, id="variomoran"),
+             pytest.param(nulls_burt2018, id="burt2018"), _burt2020]
 
 
-def test_nulls_moran_values_finite(linear_dist_mat, smooth_map):
-    nulls = nulls_moran(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert np.all(np.isfinite(nulls))
+@pytest.mark.parametrize("fun", NULL_FUNS)
+def test_null_method_contract(fun, linear_dist_mat, smooth_map):
+    """(n_nulls, n_parcels) output, NaN parcels stay NaN and all others are finite,
+    reproducible with a seed, different with another seed, not the input map."""
+    x = smooth_map.copy()
+    x[[3, 15]] = np.nan
+    a = fun(x, linear_dist_mat, n_nulls=10, seed=7)
+    assert a.shape == (10, len(x))
+    assert np.isnan(a[:, [3, 15]]).all()
+    assert np.isfinite(np.delete(a, [3, 15], axis=1)).all()
+    np.testing.assert_array_equal(a, fun(x, linear_dist_mat, n_nulls=10, seed=7))
+    assert not np.array_equal(a, fun(x, linear_dist_mat, n_nulls=10, seed=8))
+    assert not any(np.allclose(row, x, equal_nan=True) for row in a)
 
 
-def test_nulls_moran_nan_positions_preserved(linear_dist_mat):
-    x = np.sin(np.linspace(0, 2 * np.pi, 20)).astype(np.float32)
-    x[3] = np.nan
-    x[15] = np.nan
-    nulls = nulls_moran(x, linear_dist_mat, n_nulls=10, seed=0)
-    assert nulls.shape == (10, 20)
-    assert np.all(np.isnan(nulls[:, 3]))
-    assert np.all(np.isnan(nulls[:, 15]))
-    assert np.all(np.isfinite(nulls[:, [0, 1, 2, 4]]))
+@pytest.fixture
+def smooth_field_2d():
+    """Smooth map on a 15 x 15 grid (Moran's I about 0.16) with two NaN parcels."""
+    from scipy.ndimage import gaussian_filter
+    grid = np.stack(np.meshgrid(np.arange(15), np.arange(15)), -1).reshape(-1, 2).astype(float)
+    x = gaussian_filter(np.random.default_rng(0).normal(size=(15, 15)), 2).ravel()
+    x = x.astype(np.float32)
+    x[[3, 100]] = np.nan
+    return x, cdist(grid, grid)
 
 
-def test_nulls_moran_reproducible(linear_dist_mat, smooth_map):
-    a = nulls_moran(smooth_map, linear_dist_mat, n_nulls=10, seed=7)
-    b = nulls_moran(smooth_map, linear_dist_mat, n_nulls=10, seed=7)
-    np.testing.assert_array_equal(a, b)
-
-
-def test_nulls_moran_different_seeds_differ(linear_dist_mat, smooth_map):
-    a = nulls_moran(smooth_map, linear_dist_mat, n_nulls=10, seed=1)
-    b = nulls_moran(smooth_map, linear_dist_mat, n_nulls=10, seed=2)
-    assert not np.array_equal(a, b)
-
-
-def test_nulls_moran_nulls_differ_from_input(linear_dist_mat, smooth_map):
-    nulls = nulls_moran(smooth_map, linear_dist_mat, n_nulls=20, seed=0)
-    assert not np.all(nulls == smooth_map)
+@pytest.mark.parametrize("fun", NULL_FUNS[1:])
+def test_spatial_nulls_preserve_autocorrelation(fun, smooth_field_2d):
+    """What spatial nulls exist for: their Moran's I stays near the map's own (within 35 %;
+    measured: 1-20 %), while random permutations destroy it (control)."""
+    from nispace.stats.autocorr import morans_i
+    x, dist = smooth_field_2d
+    obs = morans_i(x, dist)
+    assert obs > 0.1
+    null_i = np.mean([morans_i(n, dist) for n in fun(x, dist, n_nulls=100, seed=1)])
+    assert abs(null_i - obs) < 0.35 * obs
+    rand_i = np.mean([morans_i(n, dist) for n in nulls_random(x, dist, n_nulls=100, seed=1)])
+    assert abs(rand_i) < 0.1 * obs
 
 
 # ---------------------------------------------------------------------------
 # nulls_variomoran
 # ---------------------------------------------------------------------------
-
-def test_nulls_variomoran_output_shape(linear_dist_mat, smooth_map):
-    nulls = nulls_variomoran(smooth_map, linear_dist_mat, n_nulls=20, seed=0)
-    assert nulls.shape == (20, len(smooth_map))
-
-
-def test_nulls_variomoran_values_finite(linear_dist_mat, smooth_map):
-    nulls = nulls_variomoran(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert np.all(np.isfinite(nulls))
-
-
-def test_nulls_variomoran_reproducible(linear_dist_mat, smooth_map):
-    a = nulls_variomoran(smooth_map, linear_dist_mat, n_nulls=10, seed=3)
-    b = nulls_variomoran(smooth_map, linear_dist_mat, n_nulls=10, seed=3)
-    np.testing.assert_array_equal(a, b)
-
 
 def test_nulls_variomoran_fallback_for_white_noise(linear_dist_mat, white_noise_map):
     # White noise has near-zero Moran's I → should fall back to standard 1/d W.
@@ -301,79 +239,9 @@ def test_nulls_variomoran_fallback_for_white_noise(linear_dist_mat, white_noise_
     assert np.all(np.isfinite(nulls))
 
 
-def test_nulls_variomoran_and_moran_same_shape(linear_dist_mat, smooth_map):
-    a = nulls_moran(smooth_map, linear_dist_mat, n_nulls=15, seed=0)
-    b = nulls_variomoran(smooth_map, linear_dist_mat, n_nulls=15, seed=0)
-    assert a.shape == b.shape
-
-
 # ---------------------------------------------------------------------------
-# nulls_burt2018 (neuromaps.nulls.batch_surrogates — always available)
+# nulls_burt2020 (brainsmash, optional)
 # ---------------------------------------------------------------------------
-
-def test_nulls_burt2018_output_shape(linear_dist_mat, smooth_map):
-    nulls = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert nulls.shape == (10, len(smooth_map))
-
-
-def test_nulls_burt2018_values_finite(linear_dist_mat, smooth_map):
-    nulls = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert np.all(np.isfinite(nulls))
-
-
-def test_nulls_burt2018_nan_positions_preserved(linear_dist_mat):
-    x = np.sin(np.linspace(0, 2 * np.pi, 20)).astype(np.float32)
-    x[5] = np.nan
-    nulls = nulls_burt2018(x, linear_dist_mat, n_nulls=5, seed=0)
-    assert nulls.shape == (5, 20)
-    assert np.all(np.isnan(nulls[:, 5]))
-    assert np.all(np.isfinite(nulls[:, [0, 1, 2, 3, 4]]))
-
-
-def test_nulls_burt2018_reproducible(linear_dist_mat, smooth_map):
-    a = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=5, seed=11)
-    b = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=5, seed=11)
-    np.testing.assert_array_equal(a, b)
-
-
-def test_nulls_burt2018_different_seeds_differ(linear_dist_mat, smooth_map):
-    a = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=5, seed=1)
-    b = nulls_burt2018(smooth_map, linear_dist_mat, n_nulls=5, seed=2)
-    assert not np.array_equal(a, b)
-
-
-# ---------------------------------------------------------------------------
-# nulls_burt2020 (brainsmash — optional, skip if absent)
-# ---------------------------------------------------------------------------
-
-@requires_brainsmash
-def test_nulls_burt2020_output_shape(linear_dist_mat, smooth_map):
-    nulls = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert nulls.shape == (10, len(smooth_map))
-
-
-@requires_brainsmash
-def test_nulls_burt2020_values_finite(linear_dist_mat, smooth_map):
-    nulls = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=10, seed=0)
-    assert np.all(np.isfinite(nulls))
-
-
-@requires_brainsmash
-def test_nulls_burt2020_nan_positions_preserved(linear_dist_mat):
-    x = np.sin(np.linspace(0, 2 * np.pi, 20)).astype(np.float32)
-    x[7] = np.nan
-    nulls = nulls_burt2020(x, linear_dist_mat, n_nulls=5, seed=0)
-    assert nulls.shape == (5, 20)
-    assert np.all(np.isnan(nulls[:, 7]))
-    assert np.all(np.isfinite(nulls[:, [0, 1, 2, 3, 4]]))
-
-
-@requires_brainsmash
-def test_nulls_burt2020_reproducible(linear_dist_mat, smooth_map):
-    a = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=5, seed=13)
-    b = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=5, seed=13)
-    np.testing.assert_array_equal(a, b)
-
 
 @requires_brainsmash
 @pytest.mark.skipif(not hasattr(np, "row_stack"), reason="Base.__call__ needs np.row_stack (numpy < 2.5)")
@@ -386,13 +254,6 @@ def test_brainsmash_base_call_matches_brainsmash(linear_dist_mat, smooth_map, n,
     result = _brainsmash_base_call(Base(x=smooth_map, D=linear_dist_mat, seed=3, resample=True),
                                    n, batch_size)
     np.testing.assert_array_equal(result, expected)
-
-
-@requires_brainsmash
-def test_nulls_burt2020_different_seeds_differ(linear_dist_mat, smooth_map):
-    a = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=5, seed=1)
-    b = nulls_burt2020(smooth_map, linear_dist_mat, n_nulls=5, seed=2)
-    assert not np.array_equal(a, b)
 
 
 # ---------------------------------------------------------------------------
@@ -651,3 +512,12 @@ def test_generate_null_maps_hemisphere_indices_any_integer_sequence(fake_parc_da
         np.testing.assert_array_equal(got.data, ref.data)
     with pytest.raises(TypeError, match="parc_idc_lh"):
         generate_null_maps("moran", data, parc_idc_lh=np.arange(12) + 0.5, **kw)
+
+
+def test_generate_null_maps_parcel_count_mismatch_raises(fake_parc_data):
+    """Data with another number of parcels than the parcellation image used to be logged as
+    an error, and the nulls were generated anyway."""
+    img, labels, _ = fake_parc_data
+    with pytest.raises(ValueError, match="does not match number of parcels"):
+        generate_null_maps("moran", np.zeros((1, len(labels) + 1)), img,
+                           parc_space="MNI152NLin6Asym", n_nulls=2, verbose=False)

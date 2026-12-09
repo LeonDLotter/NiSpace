@@ -4,8 +4,9 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
-from nispace.datasets import _apply_collection_filter
+from nispace.datasets import _apply_collection_filter, fetch_reference
 from nispace.utils.utils import _rm_ext
 
 COLL = pd.DataFrame({
@@ -106,3 +107,55 @@ def test_fetch_reference_rejects_non_string_collection():
     from nispace.datasets import fetch_reference
     with pytest.raises(TypeError, match="apply_collection"):
         fetch_reference("mrna", collection=WCOLL, print_references=False, verbose=False)
+
+
+# --- filters the collection cannot serve raise instead of being skipped ---
+
+@pytest.mark.parametrize("kw", [dict(set_top_n=1), dict(weight_quantile=0.5),
+                                dict(weight_range=(0, 1))])
+def test_weight_filters_without_weights_raise(kw):
+    with pytest.raises(TypeError, match="has no weights"):
+        _apply_collection_filter(COLL.copy(), maps=None, **kw)
+
+
+@pytest.mark.parametrize("kw", [dict(set_size_range=(1, 2)), dict(set_specificity=0.5),
+                                dict(set_top_n=1)])
+def test_set_filters_without_sets_raise(kw):
+    flat = pd.DataFrame({"map": ["m1", "m2"]})
+    with pytest.raises(TypeError, match="has no sets"):
+        _apply_collection_filter(flat, maps=None, **kw)
+
+
+@pytest.mark.parametrize("bad", [3, (1, 2, 3), "2-5"])
+def test_set_size_range_must_be_a_pair(bad):
+    with pytest.raises(TypeError, match=r"\(min, max\) tuple"):
+        _apply_collection_filter(COLL.copy(), maps=None, set_size_range=bad)
+
+
+# --- fetch_reference: options that do not apply raise (checked before any data is loaded) ---
+
+@pytest.mark.parametrize("kw", [dict(set_top_n=2), dict(weight_range=(0, 1)),
+                                dict(weight_quantile=0.5), dict(set_size_range=(2, None)),
+                                dict(set_specificity=0.5),
+                                dict(collection="All", set_top_n=2)])
+def test_fetch_reference_set_filters_need_a_collection(kw):
+    with pytest.raises(TypeError, match="need 'collection'"):
+        fetch_reference("pet", print_references=False, verbose=False, **kw)
+
+
+def test_fetch_reference_sets_need_a_collection_with_sets():
+    with pytest.raises(TypeError, match="needs a collection with sets"):
+        fetch_reference("pet", sets=["Dopamine"], print_references=False, verbose=False)
+
+
+@pytest.mark.parametrize("kw, err, msg", [
+    (dict(bilateral=True), TypeError, "needs a 'parcellation'"),
+    (dict(hemi="L"), TypeError, "needs a 'parcellation'"),
+    (dict(standardize_parcellated=True), TypeError, "needs a 'parcellation'"),
+    (dict(hemi="left"), ValueError, "'hemi' must be"),
+    (dict(hemi=["L", "X"]), ValueError, "'hemi' must be"),
+])
+def test_fetch_reference_parcellated_only_options_without_parcellation(kw, err, msg):
+    with pytest.raises(err, match=msg):
+        fetch_reference("pet", print_references=False, verbose=False, **kw)
+

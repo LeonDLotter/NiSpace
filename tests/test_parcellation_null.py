@@ -1,4 +1,4 @@
-"""Tests for Parcellation.get_null_space() and nulls_random().
+"""Tests for Parcellation.get_null_space().
 
 Uses object.__new__ to build minimal mock Parcellation instances that
 carry only the attributes get_null_space() reads, with no data-repo access.

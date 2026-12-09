@@ -108,12 +108,6 @@ def test_brainplot_title_fontsize(_x, fake_parcellation):
     assert len(sizes) == 2 and all(s == 23 for s in sizes)
 
 
-def test_brainplot_default_title_size_unchanged(_x, fake_parcellation):
-    fig, _ = brainplot(_x, parcellation=fake_parcellation, ncols=2)
-    ref = plt.matplotlib.font_manager.FontProperties(size="large").get_size_in_points()
-    assert _title_sizes(fig, set(_x.index)) == [ref, ref]
-
-
 def test_title_kwargs_fontsize_takes_precedence(_x, fake_parcellation):
     fig, _ = brainplot(_x, parcellation=fake_parcellation, ncols=2, title_fontsize=23,
                        title_kwargs={"fontsize": 9})

@@ -16,10 +16,10 @@ import subprocess
 from typing import Literal, Union
 
 lgr = logging.getLogger(__name__)
-from nilearn import image
+
 from neuromaps.datasets import fetch_annotation
 
-from nispace.io import read_json, load_img
+from nispace.io import read_json
 
 datalib_dir = Path(__file__).parent.parent / "datalib"
 hash_lib = read_json(datalib_dir / "file_hashes.json")
@@ -343,43 +343,6 @@ def download_file(host: Literal["url", "github", "github-nispace", "github-nispa
         else: 
             raise ValueError(f"Unexpected neuromaps output for "
                              f"source={source}, desc={tracer}, space={space}, hemi={hemi}: {path}")
-
-
-def _compress_nifti(file_path, save_path, dtype=np.float32):
-    # try to load
-    try:
-        img = load_img(file_path, override_file_format=".nii.gz")
-    except:
-        try:
-            img = load_img(file_path, override_file_format=".nii")
-        except Exception as e:
-            raise ValueError(f"Could not load file '{file_path}': {e}")
-    # change dtype
-    img_dat = img.get_fdata().astype(dtype)
-    img = image.new_img_like(img, img_dat, copy_header=True)
-    # copy_header=True carries over the *original* on-disk storage dtype in the
-    # header too, silently overriding the cast above -- set it explicitly so the
-    # file is actually written (and thus actually compressed) at the new dtype
-    img.header.set_data_dtype(dtype)
-    # save
-    img.to_filename(save_path)
-    
-
-def _compress_gifti(file_path, save_path):
-    if isinstance(file_path, (str, Path)):
-        file_path = file_path, 
-        save_path = save_path, 
-    for fp, sp in zip(file_path, save_path):
-        # try to load
-        try:
-            img = load_img(fp, override_file_format=".gii.gz")
-        except:
-            try:
-                img = load_img(fp, override_file_format=".gii")
-            except Exception as e:
-                raise ValueError(f"Could not load file '{fp}': {e}")
-        # save
-        img.to_filename(sp)
 
 
 def _get_file_ext(remote):

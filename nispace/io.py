@@ -15,6 +15,24 @@ import logging
 lgr = logging.getLogger(__name__)
 from .utils.utils import set_log, _align_parcel_columns
 from .parcellate import Parcellater
+from .core.constants import _SPACE_DEFAULT_VOL
+
+
+def _unspecified_parc_space(source, data_space):
+    """Space assumed for a custom parcellation passed without a parcellation space.
+
+    Volumes are assumed to be in the data's space (so no MNI-to-MNI warp is triggered), or in
+    `_SPACE_DEFAULT_VOL` if the data space is not a specific MNI space. Surfaces return None, so the space
+    is inferred from the image (fsLR / fsaverage by vertex count).
+    """
+    from .transform import _resolve_space, _is_mni_space_name
+    is_vol = isinstance(source, nib.Nifti1Image) or (
+        isinstance(source, (str, Path)) and str(source).lower().endswith((".nii", ".nii.gz")))
+    if not is_vol:
+        return None
+    specific = _resolve_space(data_space, strict=False) if _is_mni_space_name(data_space) else None
+    return specific or _SPACE_DEFAULT_VOL
+
 
 def parcellate_data(data,
                     data_labels=None,
@@ -45,11 +63,13 @@ def parcellate_data(data,
         data of shape (n_files, n_parcels). With `parc_labels` (or a Parcellation),
         DataFrame columns (Series index) are matched to the parcels by label, in any
         order; default integer columns 0..n-1 and ndarrays are read in parcellation order.
-    data_labels : list, optional
-        Labels for the input data. If not given, derived from file basenames (list
+    data_labels : str or list, optional
+        Labels for the input data (one per image or row). If not given, derived from file basenames (list
         input) or from the DataFrame/Series index/name (already-parcellated input).
-    data_space : str
-        The space in which the input data is defined.
+    data_space : str, optional
+        The space in which the input data is defined. If not given: volumes are MNI data
+        with an unspecified template ("MNI152", as for ``NiSpace(data_space=None)``),
+        surfaces are identified by their number of vertices.
     parcellation : str, os.PathLike, nib.Nifti1Image, nib.GiftiImage, tuple, or Parcellation
         The parcellation image or surfaces, where each region is identified by a
         unique integer ID. A :class:`~nispace.core.parcellation.Parcellation` object
@@ -57,11 +77,15 @@ def parcellate_data(data,
         its active space unless explicitly overridden. Required (non-None) when
         `data` is a list/dict.
     parc_labels : list
-        Labels for the parcellation regions.
-    parc_space : str
-        The space in which the parcellation is defined.
-    parc_hemi : list of str
-        Hemispheres to consider for parcellation, e.g., ["L", "R"].
+        Labels for the parcellation regions, in the order of their image values.
+    parc_space : str, optional
+        The space in which the parcellation is defined. If not given: a volumetric
+        parcellation is assumed to be in `data_space` (MNI152NLin6Asym if that is not a
+        specific MNI space), a surface parcellation's space is identified by its number
+        of vertices (as for ``NiSpace(parcellation=...)``).
+    parc_hemi : str or list of str, optional
+        Hemispheres to consider for parcellation, e.g., ["L", "R"]. A single GIfTI
+        parcellation without `parc_hemi` is assumed to be the left hemisphere ('L').
     resampling_target : {'data', 'parcellation'}
         Specifies which image gives the final shape/size.
     background_value : float, list, set, array, 'auto', or False
@@ -114,10 +138,11 @@ def parcellate_data(data,
     Raises
     ------
     TypeError
-        If the input data type is not recognized.
+        If the input data type or the parcellation type is not recognized.
     ValueError
-        If the resampling target is invalid, or if the column labels of DataFrame/Series
-        input are not the parcel labels.
+        If the resampling target is invalid, if a string parcellation is not a NIfTI or
+        GIfTI file, if the number of `data_labels` or `parc_labels` does not match the
+        data, or if the column labels of DataFrame/Series input are not the parcel labels.
 
     Notes
     -----
@@ -125,6 +150,12 @@ def parcellate_data(data,
     It also manages different parcellation formats and resampling targets.
     """
     verbose = set_log(lgr, verbose)
+    if isinstance(data_labels, str):
+        data_labels = [data_labels]
+
+    def _check_n_labels(labels, n, what, of):
+        if labels is not None and len(labels) != n:
+            lgr.critical_raise(f"Got {len(labels)} {what} for {n} {of}.", ValueError)
 
     # unpack Parcellation object into flat args (lazy import avoids circular dependency)
     from .core.parcellation import Parcellation
@@ -169,6 +200,21 @@ def parcellate_data(data,
         else:
             lgr.info("Input type: list, assuming imaging data.")
 
+        # no data space given: volumes are MNI data with an unspecified template (as for
+        # NiSpace(data_space=None)), surfaces are identified by their number of vertices
+        if data_space is None and len(data) > 0:
+            first = data[0]
+            if isinstance(first, nib.Nifti1Image) or (
+                    isinstance(first, (str, Path))
+                    and str(first).lower().endswith((".nii", ".nii.gz"))):
+                data_space = "MNI152"
+            else:
+                from .nulls import _img_space_for_neuromaps
+                data_space = _img_space_for_neuromaps(
+                    tuple(images.load_gifti(f) for f in first) if isinstance(first, tuple)
+                    else images.load_gifti(first))
+            lgr.info(f"'data_space' not given, using '{data_space}'.")
+
         # load parcellation
         if parcellation is None:
             lgr.critical_raise("If input 'data' is list, 'parcellation' must not be None!",
@@ -176,25 +222,40 @@ def parcellate_data(data,
         if isinstance(parcellation, Path):
             parcellation = str(parcellation)
         if isinstance(parcellation, str):
-            if parcellation.endswith(".nii") | parcellation.endswith(".nii.gz"):
+            if parcellation.endswith((".nii", ".nii.gz")):
                 parcellation = images.load_nifti(parcellation)
-            elif parcellation.endswith(".gii") | parcellation.endswith(".gii.gz"):
+            elif parcellation.endswith((".gii", ".gii.gz")):
                 parcellation = images.load_gifti(parcellation)
-                if parc_hemi is None:
-                    lgr.warning("Input is single GIFTI image but 'hemi' is not given. Assuming left!")
-                    parc_hemi = "left"
             else:
-                lgr.error(f"Argument 'parcellation' of type string, but no path ('{parcellation}')!")
-        elif isinstance(parcellation, nib.GiftiImage):      
-            parcellation = images.load_gifti(parcellation) 
-        elif isinstance(parcellation, nib.Nifti1Image):      
-            parcellation = images.load_nifti(parcellation) 
-        elif isinstance(parcellation, tuple):
+                lgr.critical_raise(
+                    f"'parcellation' is a string but not a NIfTI (.nii, .nii.gz) or GIfTI "
+                    f"(.gii, .gii.gz) file: '{parcellation}'. Integrated parcellations are "
+                    "loaded with nispace.datasets.fetch_parcellation().",
+                    ValueError)
+        elif isinstance(parcellation, nib.GiftiImage):
+            parcellation = images.load_gifti(parcellation)
+        elif isinstance(parcellation, nib.Nifti1Image):
+            parcellation = images.load_nifti(parcellation)
+        elif isinstance(parcellation, tuple) and len(parcellation) == 2:
             parcellation = (images.load_gifti(parcellation[0]),
-                            images.load_gifti(parcellation[1])) 
+                            images.load_gifti(parcellation[1]))
         else:
-            lgr.critical(f"Parcellation data type not recognized! ({type(parcellation)})")
-        
+            lgr.critical_raise(
+                f"'parcellation' of type {type(parcellation).__name__} not recognized: pass a "
+                "file path, a Nifti1Image, a GiftiImage, a (left, right) tuple of GIfTIs, or a "
+                "Parcellation.", TypeError)
+        if isinstance(parcellation, nib.GiftiImage) and parc_hemi is None:
+            lgr.warning("'parcellation' is a single GIfTI image but 'parc_hemi' is not given: "
+                        "assuming the left hemisphere ('L').")
+            parc_hemi = "L"
+        # no space given: volumes are assumed to be in the data space, surfaces are identified by
+        # their number of vertices (as for NiSpace(parcellation=...))
+        if parc_space is None:
+            from .nulls import _img_space_for_neuromaps
+            parc_space = (_unspecified_parc_space(parcellation, data_space)
+                          or _img_space_for_neuromaps(parcellation))
+            lgr.info(f"'parc_space' not given, using '{parc_space}'.")
+
         # catch problems
         from .transform import _is_mni_space_name
         if _is_mni_space_name(data_space) & \
@@ -210,10 +271,9 @@ def parcellate_data(data,
             parc_data = parcellation.get_fdata()
         elif isinstance(parcellation, nib.GiftiImage):
             parc_data = parcellation.darrays[0].data
-        elif isinstance(parcellation, tuple):
-            parc_data = np.c_[parcellation[0].darrays[0].data, parcellation[1].darrays[0].data]
         else:
-            lgr.error("Something is wrong with the loaded parcellation image!")
+            parc_data = np.concatenate([parcellation[0].darrays[0].data,
+                                        parcellation[1].darrays[0].data])
         parc_idc = np.trim_zeros(np.unique(parc_data))    
         parc_n = len(parc_idc)
           
@@ -307,12 +367,12 @@ def parcellate_data(data,
                     data_labels = [os.path.basename(f[0]).replace(".gii","").replace(".gz","") \
                         for f in data]
                 else:
-                    data_labels = [os.path.basename(f).replace(".nii","").replace(".gz","") \
-                        for f in data]
+                    data_labels = [os.path.basename(f).replace(".nii","").replace(".gii","")
+                                   .replace(".gz","") for f in data]
             except:
                 data_labels = list(range(len(data)))
-        if isinstance(data_labels, str):
-            data_labels = [data_labels]
+        _check_n_labels(data_labels, len(data), "data_labels", "images")
+        _check_n_labels(parc_labels, parc_n, "parcel labels", "parcels in the parcellation image")
         df_parc = pd.DataFrame(
             data=data_parc, 
             index=data_labels,
@@ -325,6 +385,8 @@ def parcellate_data(data,
                  "(n_files/subjects/etc, n_parcels).")
         if len(data.shape)==1:
             data = data[np.newaxis, :]
+        _check_n_labels(data_labels, data.shape[0], "data_labels", "rows of 'data'")
+        _check_n_labels(parc_labels, data.shape[1], "parcel labels", "columns of 'data'")
         df_parc = pd.DataFrame(
             data=data,
             index=data_labels,
@@ -335,6 +397,7 @@ def parcellate_data(data,
     elif isinstance(data, pd.DataFrame):
         lgr.info("Input type: DataFrame, assuming parcellated data with shape "
                  "(n_files/subjects/etc, n_parcels).")
+        _check_n_labels(data_labels, data.shape[0], "data_labels", "rows of 'data'")
         df_parc = pd.DataFrame(
             data=data.values,
             index=data_labels if data_labels is not None else data.index,
@@ -347,6 +410,7 @@ def parcellate_data(data,
     ## case series
     elif isinstance(data, pd.Series):
         lgr.info("Input type: Series, assuming parcellated data with shape (1, n_parcels).")
+        _check_n_labels(data_labels, 1, "data_labels", "Series")
         df_parc = pd.DataFrame(
             data=data.values,
             index=data.index,

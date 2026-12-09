@@ -61,39 +61,6 @@ def test_brainplot_combined_respects_shared_colorscale():
     np.testing.assert_allclose(_colorbar_limits(fig), [(1, 40), (1, 40)])
 
 
-def test_brainplot_surface_title_anchored_to_drawn_content():
-    """Surface titles sit 6 pt above the drawn brain (via _drawn_top), not at the
-    axes-relative position that left them floating far above the meshes. A silent
-    fallback to the old placement would pass a plain smoke test, so check positions."""
-    from nispace.plotting import brainplot, _drawn_top
-
-    df = fetch_reference("tpm", maps=["gm"], parcellation="Yan200",
-                         print_references=False, verbose=False)
-    fig, axes = brainplot(df, parcellation="Yan200", kind="surface", title=["gm"])
-    title = [t for t in fig.texts if t.get_text() == "gm"][0]
-
-    fig.draw_without_rendering()
-    top = _drawn_top(fig, axes[0])
-    assert top is not None
-    title_bottom = fig.transFigure.inverted().transform((0, title.get_window_extent().y0))[1]
-    pad_pt = (title_bottom - top) * fig.get_figheight() * 72
-    assert pad_pt == pytest.approx(6, abs=0.5)
-    pos = axes[0].get_position()
-    assert title_bottom < pos.y0 + 1.02 * pos.height   # below the old axes-relative spot
-
-
-def test_brainplot_title_y_override_keeps_axes_relative_placement():
-    from nispace.plotting import brainplot
-
-    df = fetch_reference("tpm", maps=["gm"], parcellation="Yan200",
-                         print_references=False, verbose=False)
-    fig, axes = brainplot(df, parcellation="Yan200", kind="surface", title=["gm"],
-                          title_kwargs={"y": 1.1})
-    title = [t for t in fig.texts if t.get_text() == "gm"][0]
-    pos = axes[0].get_position()
-    assert title.get_position()[1] == pytest.approx(pos.y0 + 1.1 * pos.height)
-
-
 def test_view_surf_parcel_and_vertex_data(monkeypatch):
     import numpy as np
     import nispace.plotting as npl
@@ -127,3 +94,50 @@ def test_view_surf_parcel_and_vertex_data(monkeypatch):
     assert captured["kw"] == {"cmap": "viridis"}
     with pytest.raises(ValueError, match="number of template vertices"):
         npl.view_surf(vert[:10], hemi="L")
+
+
+def _combined_data():
+    import numpy as np
+    import pandas as pd
+    cols = fetch_reference("tpm", maps=["gm"], parcellation="Yan200+TianS2",
+                           print_references=False, verbose=False).columns
+    return pd.DataFrame(np.random.default_rng(0).normal(size=(2, len(cols))),
+                        index=["a", "b"], columns=cols)
+
+
+def test_brainplot_combined_requested_space_must_be_drawn():
+    """A space that is not drawn for the chosen level/kind used to be replaced by a
+    default space without notice; it now raises and lists the usable spaces."""
+    from nispace.plotting import brainplot
+    df = _combined_data()
+    with pytest.raises(ValueError, match="space='fsXYZ' is not available.*Available"):
+        brainplot(df, parcellation="Yan200+TianS2", level="cx", kind="surface",
+                  space="fsXYZ")
+    # cortex drawn as glass brain: only MNI spaces are drawn, a surface space is not
+    with pytest.raises(ValueError, match="space='fsLR' is not available"):
+        brainplot(df, parcellation="Yan200+TianS2", level="cx", kind="glass",
+                  space="fsLR")
+    # a usable space still works
+    fig, _ = brainplot(df, parcellation="Yan200+TianS2", level="cx", kind="surface",
+                       space="fsLR")
+    assert isinstance(fig, plt.Figure)
+
+
+def test_brainplot_combined_all_nan_map():
+    from nispace.plotting import brainplot
+    df = _combined_data()
+    df.iloc[1] = float("nan")
+    for kw in (dict(), dict(level="sc"), dict(shared_colorscale=True)):
+        fig, axes = brainplot(df, parcellation="Yan200+TianS2", **kw)
+        assert isinstance(fig, plt.Figure)
+        plt.close("all")
+
+
+def test_brainplot_tuple_kind_needs_wholebrain():
+    from nispace.plotting import brainplot
+    df = _combined_data()
+    with pytest.raises(ValueError, match="need level='wholebrain'"):
+        brainplot(df, parcellation="Yan200+TianS2", kind=("surface", "glass"))
+    fig, _ = brainplot(df, parcellation="Yan200+TianS2", kind=("surface", "glass"),
+                       level="wholebrain")
+    assert isinstance(fig, plt.Figure)

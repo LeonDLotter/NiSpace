@@ -476,24 +476,24 @@ def _get_exact_p_values(method, colocs_obs, colocs_null,
             if len(p_tails_default) == 1:
                 p_tails = {stats[0]: p_tails}
             else:
-                lgr.warning(f"'p_tails' can only be a string if method has only one outcome stat. "
-                            "Using default settings.")
-                p_tails = p_tails_default
+                lgr.critical_raise(f"'p_tails' can only be a string if the method has one "
+                                   f"outcome stat; '{method}' has {stats}: pass a dict with one "
+                                   f"entry per stat.", ValueError)
         # check if dict with one entry for each result type
         elif isinstance(p_tails, dict):
-            if not all([stat in p_tails for stat in stats]):
-                lgr.warning(f"If 'p_tail' dict is provided, it must contain one entry for each "
-                            f"stat ({stats}), you provided: {p_tails}! Using defaults.")
-                p_tails = p_tails_default
+            missing = [stat for stat in stats if stat not in p_tails]
+            if missing:
+                lgr.critical_raise(f"The 'p_tails' dict must contain one entry for each stat "
+                                   f"({stats}); missing: {missing}.", ValueError)
         # wrong type
         else:
-            lgr.warning(f"'p_tails' must be of type dict or string, not {type(p_tails)}.")
-            p_tails = p_tails_default
+            lgr.critical_raise(f"'p_tails' must be of type dict or string, not "
+                               f"{type(p_tails)}.", TypeError)
         # check if only contains valid entries
-        tails = set([tail for tail in [p_tails[k] for k in p_tails]])
+        tails = set(p_tails.values())
         if any([tail not in ["two", "upper", "lower"] for tail in tails]):
-            lgr.error(f"Provided 'p_tails' values can only be one of ['two', 'upper', 'lower'], "
-                      f"you provided: {tails}!")
+            lgr.critical_raise(f"Provided 'p_tails' values can only be one of ['two', 'upper', "
+                               f"'lower'], you provided: {tails}!", ValueError)
         
     # calculate exact p values
     lgr.info(f"Calculating exact p-values (tails = {p_tails}).")

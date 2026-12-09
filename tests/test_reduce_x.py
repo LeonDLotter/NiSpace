@@ -133,16 +133,29 @@ def test_reduce_x_ica_runs_with_no_explained_variance(nsp_reduce):
 
 # ── error paths ───────────────────────────────────────────────────────────
 
-def test_reduce_x_unknown_reduction_logs_error_and_returns_none(nsp_reduce, caplog):
-    """Regression test: reduce_x() used to call lgr.error(msg, ValueError) for
-    an unrecognized reduction name -- passing an exception class as a
-    %-style logging arg, which crashed logging's own string formatting
-    (visible as a spurious "Logging error"/TypeError traceback on every
-    call, even though the function itself didn't raise). Fixed by dropping
-    the stray second argument. Per the docstring, this path must log an
-    error and return None, not raise."""
-    result = nsp_reduce[0].reduce_x("not_a_real_reduction", verbose=False)
-    assert result is None
+def test_reduce_x_unknown_reduction_raises(nsp_reduce):
+    """Used to log an error and return None, so a typo went unnoticed."""
+    with pytest.raises(ValueError, match="'pcaa' not defined"):
+        nsp_reduce[0].reduce_x("pcaa", verbose=False)
+
+
+def test_reduce_x_options_of_other_reduction_raise(nsp_reduce):
+    nsp = nsp_reduce[0]
+    with pytest.raises(TypeError, match="n_components only apply to reduction 'pca'"):
+        nsp.reduce_x("mean", n_components=2)
+    with pytest.raises(TypeError, match="min_ev only apply"):
+        nsp.reduce_x("median", min_ev=0.5)
+    with pytest.raises(TypeError, match="mean_by_set, weighted_mean only apply to reduction 'mean'"):
+        nsp.reduce_x("pca", mean_by_set=True, weighted_mean=True)
+
+
+def test_reduce_x_set_options_need_index_levels(nsp_reduce):
+    """Used to log an error and compute the plain mean instead."""
+    nsp = nsp_reduce[0]
+    with pytest.raises(ValueError, match="'weight' level"):
+        nsp.reduce_x("mean", weighted_mean=True)
+    with pytest.raises(ValueError, match="'set' level"):
+        nsp.reduce_x("mean", mean_by_set=True)
 
 
 def test_reduce_x_single_map_raises(rng):

@@ -1379,14 +1379,14 @@ def get_distance_matrix(parc, parc_space, parc_hemi=["L", "R"],
         Volumetric parcellation image, or ``(lh_img, rh_img)`` tuple of
         surface GiftiImages.
     parc_space : str
-        Reference space; must contain ``"mni"`` for the volumetric path, or
-        be one of ``"fsaverage"``/``"fsLR"``/``"fsa"``/``"fslr"`` for the
-        surface path.
+        Reference space: an MNI volume space for the volumetric path, or one of
+        ``"fsaverage"``/``"fsLR"``/``"fsa"``/``"fslr"`` for the surface path.
     parc_hemi : list of str, default=["L", "R"]
         Hemispheres present (surface path only).
     parc_resample : int, str, or bool, default=2
-        Volumetric: target voxel size in mm (``True`` -> 3mm). Surface:
-        target density string (e.g. ``"32k"``). Falsy disables resampling.
+        Volumetric: target voxel size in mm (``True`` -> 3mm); only coarser targets
+        are applied (a parcellation at or above that voxel size is used as is).
+        Surface: target density string (e.g. ``"32k"``). Falsy disables resampling.
     centroids : bool, default=False
         Volumetric path: use centroid-to-centroid distances instead of mean
         voxel-to-voxel distances.
@@ -1405,20 +1405,28 @@ def get_distance_matrix(parc, parc_space, parc_hemi=["L", "R"],
     np.ndarray or tuple of np.ndarray
         A single 2D distance matrix for a volumetric parcellation; a tuple
         of one 2D matrix per hemisphere for a surface parcellation.
+
+    Raises
+    ------
+    ValueError
+        If `parc_space` is neither an MNI volume space nor fsaverage/fsLR.
     """
     verbose = set_log(lgr, verbose)
 
     ## generate distance matrix
     # case volumetric
-    if "mni" in parc_space.lower():
+    from .transform import _is_mni_space_name
+    if _is_mni_space_name(parc_space):
         # get parcellation data
         parc = load_nifti(parc)
-        if parc_resample and not isinstance(parc_resample, str):
-            if parc_resample is True:
-                parc_resample = 3
-            current_voxsize = abs(round(parc.affine[0, 0]))
-            lgr.info(f"Resampling volumetric parcellation from {current_voxsize}mm to {parc_resample}mm "
-                      "for distance matrix generation.")
+        if parc_resample is True:
+            parc_resample = 3
+        current_voxsize = float(np.max(parc.header.get_zooms()[:3]))
+        # only downsample: a finer grid than the parcellation's own adds voxels, not information
+        if parc_resample and not isinstance(parc_resample, str) \
+                and current_voxsize < parc_resample:
+            lgr.info(f"Resampling volumetric parcellation from {current_voxsize:g}mm to "
+                     f"{parc_resample}mm for distance matrix generation.")
             ids_before = set(np.trim_zeros(np.unique(parc.get_fdata())))
             parc_resampled = resample_img(
                 parc,
@@ -1431,7 +1439,7 @@ def get_distance_matrix(parc, parc_space, parc_hemi=["L", "R"],
                 lgr.warning(
                     f"Resampling to {parc_resample}mm voxels would drop {len(lost)} parcel(s) "
                     f"(IDs: {sorted(int(i) for i in lost)}). Skipping downsampling and using "
-                    f"original {current_voxsize}mm resolution."
+                    f"original {current_voxsize:g}mm resolution."
                 )
             else:
                 parc = parc_resampled
@@ -1549,8 +1557,9 @@ def get_distance_matrix(parc, parc_space, parc_hemi=["L", "R"],
 
     # case other
     else:
-        lgr.error(f"Distance matrix generation not supported for space {parc_space}!")
-        
+        lgr.critical_raise(f"Distance matrix generation not supported for space '{parc_space}': "
+                           "use an MNI volume space or fsaverage/fsLR.", ValueError)
+
     ## return
     return dist
 
@@ -1938,7 +1947,9 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
     # accept Parcellation object: unpack to flat image/space/index parameters
     if parcellation is not None:
         if isinstance(parcellation, _Parcellation):
-            _parc = parcellation
+            # shallow copy: activating a space here must not change the caller's object
+            import copy as _copy
+            _parc = _copy.copy(parcellation)
             if parc_name is None:
                 parc_name = _parc._name
             parc_symmetric = _parc._symmetric
@@ -2303,8 +2314,9 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                             "should be supplied as string or gifti! Assuming both hemispheres!")
                 parc_hemi = ["L", "R"]   
         if np.sum(n_parcels) != data.shape[1]:
-            lgr.error(f"Number of parcels in data (1. dimension, {data.shape[1]}) "
-                      f"does not match number of parcels in parcellation ({n_parcels})!")
+            lgr.critical_raise(f"Number of parcels in data (1. dimension, {data.shape[1]}) "
+                               f"does not match number of parcels in parcellation "
+                               f"({n_parcels})!", ValueError)
         
         # print
         temp = f", parc_hemi = {parc_hemi}"
