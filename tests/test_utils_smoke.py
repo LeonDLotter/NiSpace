@@ -259,3 +259,16 @@ def test_correlated_vector_preserves_nan_positions(rng):
     out = correlated_vector(data, correlation=0.5, seed=1)
     assert np.isnan(out[3])
     assert np.isfinite(np.delete(out, 3)).all()
+
+
+def test_mirror_gifti_gifti_input_returns_valid_giftis():
+    # GiftiImage input used to build GiftiImage(darrays=<ndarray>), which nibabel rejects
+    lh = nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(np.arange(5, dtype=np.float32))])
+    rh = nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(np.arange(5, 10, dtype=np.float32))])
+    for direction, exp in [("left_to_right", ([0, 1, 2, 3, 4],) * 2),
+                           ("right_to_left", ([5, 6, 7, 8, 9],) * 2),
+                           ("average", ([2.5, 3.5, 4.5, 5.5, 6.5],) * 2)]:
+        out = mirror_gifti((lh, rh), direction=direction)
+        assert all(isinstance(o, nib.GiftiImage) for o in out)
+        for o, e in zip(out, exp):
+            np.testing.assert_allclose(o.agg_data(), e)

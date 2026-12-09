@@ -54,3 +54,55 @@ def test_no_maps_returns_all_collection_maps():
     df, files = _apply_collection_filter(COLL.copy(), maps=None)
     assert list(files) == ["m3", "m1", "m2", "m9"]
     pd.testing.assert_frame_equal(df, COLL)
+
+
+# --- weight / size / specificity filters (pandas >= 3: groupby().apply() dropped 'set') ---
+
+WCOLL = pd.DataFrame({
+    "set": ["A"] * 5 + ["B"] * 4 + ["C"] * 3,
+    "map": ["g1", "g2", "g3", "g4", "g5", "g1", "g6", "g7", "g8", "g1", "g2", "g9"],
+    "weight": [5, 4, 3, 2, 1, 9, 8, 7, 6, 1, 2, 3],
+})
+
+
+def _members(df):
+    return {s: sorted(g["map"]) for s, g in df.groupby("set")}
+
+
+def test_set_top_n_keeps_sets_and_top_weights():
+    df, files = _apply_collection_filter(WCOLL.copy(), set_top_n=2)
+    assert list(df.columns) == ["set", "map", "weight"]
+    assert _members(df) == {"A": ["g1", "g2"], "B": ["g1", "g6"], "C": ["g2", "g9"]}
+    assert df["set"].tolist() == ["A", "A", "B", "B", "C", "C"]  # set order kept
+    assert files == ["g1", "g2", "g6", "g9"]                    # returned maps are filtered too
+
+
+def test_weight_quantile_keeps_sets():
+    df, files = _apply_collection_filter(WCOLL.copy(), weight_quantile=0.5)
+    assert list(df.columns) == ["set", "map", "weight"]
+    expected = {s: sorted(g.loc[g["weight"] >= g["weight"].quantile(0.5), "map"])
+                for s, g in WCOLL.groupby("set")}
+    assert _members(df) == expected
+    assert files == [m for m in WCOLL["map"].unique() if m in set(df["map"])]
+
+
+def test_weight_range_and_specificity_filter_returned_maps():
+    df, files = _apply_collection_filter(WCOLL.copy(), weight_range=(3, None))
+    assert df["weight"].min() >= 3 and set(files) == set(df["map"])
+    assert df.index.tolist() == list(range(len(df)))
+    df, files = _apply_collection_filter(WCOLL.copy(), set_specificity=0.5)
+    assert "g1" not in files and "g2" not in files  # in 3 and 2 of 3 sets
+    assert set(files) == set(df["map"])
+
+
+def test_set_size_range_returns_maps_in_collection_order():
+    df, files = _apply_collection_filter(WCOLL.copy(), set_size_range=(4, None))
+    assert sorted(df["set"].unique()) == ["A", "B"]
+    assert files == ["g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8"]
+
+
+def test_fetch_reference_rejects_non_string_collection():
+    import pytest
+    from nispace.datasets import fetch_reference
+    with pytest.raises(TypeError, match="apply_collection"):
+        fetch_reference("mrna", collection=WCOLL, print_references=False, verbose=False)

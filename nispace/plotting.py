@@ -2497,6 +2497,8 @@ def brainplot(
     ----------
     data : pd.DataFrame, pd.Series, array-like, NIfTI image, or GIfTI pair
         Tabular input: shape (n_maps, n_parcels) — requires *parcellation*.
+        DataFrame columns (Series index) are matched to the parcels by label, in
+        any order; arrays and default integer columns are read in parcellation order.
         NIfTI image (``nib.Nifti1Image`` or path): 3D volume for glass/slice
         plots — *parcellation* must be ``None``.
         GIfTI pair: ``(lh, rh)`` tuple or list of such tuples for surface
@@ -2707,7 +2709,7 @@ def brainplot(
     # tabular normalisation
     if _img_mode is None:
         if isinstance(data, pd.Series):
-            data = pd.DataFrame([data.values], index=[data.name or "map"])
+            data = pd.DataFrame([data.values], index=[data.name or "map"], columns=data.index)
         elif isinstance(data, np.ndarray):
             data = pd.DataFrame(np.atleast_2d(data))
         elif not isinstance(data, pd.DataFrame):
@@ -2756,6 +2758,13 @@ def brainplot(
                 f"'data' has {data.shape[1]} columns but parcellation "
                 f"'{parcellation._name}' has {_n_parc} parcels."
             )
+        if _n_parc is not None:
+            # match parcels by label, never by column position
+            from .utils.utils import _align_parcel_columns
+            data = _align_parcel_columns(
+                lgr, data, parcellation._labels, "brainplot 'data'",
+                ref=f"parcellation '{parcellation._name}'" if parcellation._name else "the parcellation",
+                labels_generated=getattr(parcellation, "_labels_generated", False))
         _all_nan = data.isnull().all(axis=1)
         if _all_nan.any():
             _bad = list(data.index[_all_nan])

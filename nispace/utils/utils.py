@@ -78,6 +78,98 @@ def _check_kwargs(logger, kwargs, allowed, where, prefix="", hint=None, signatur
     logger.critical_raise(msg, TypeError)
 
 
+def _has_positional_columns(df):
+    """True if `df` has default integer columns 0..n-1 in order (e.g. built from an array)."""
+    cols = df.columns
+    if isinstance(cols, pd.RangeIndex):
+        return cols.start == 0 and cols.step == 1
+    return (pd.api.types.is_integer_dtype(cols.dtype)
+            and np.array_equal(np.asarray(cols), np.arange(len(cols))))
+
+
+def _align_parcel_columns(logger, df, labels, what="data", ref="the parcellation",
+                          labels_generated=False):
+    """Put the parcel columns of `df` (maps x parcels) in the order of `labels`.
+
+    Parcellated tables are matched to the parcellation by label, never by column position:
+    a table with the right labels in another order (e.g. regions sorted alphabetically) would
+    otherwise be paired with the wrong parcels, without any error. Labels are compared as
+    strings. Default integer columns 0..n-1 (from an array or a header-less file) carry no
+    labels and are read in `labels` order. Anything else that does not match raises.
+
+    Parameters
+    ----------
+    logger : logging.Logger
+        NiSpace logger of the calling module (for the reorder message and the error).
+    df : pd.DataFrame
+        Parcellated data, one column per parcel.
+    labels : sequence
+        Parcel labels in the target order.
+    what : str
+        Name of the table, for messages.
+    ref : str
+        Where `labels` come from, for messages.
+    labels_generated : bool
+        True if `labels` are not real labels but generated from the parcellation's image
+        values ('1', '2', ...). Columns that do not match them are then read in parcellation
+        order (with a log message): there is nothing else to match them against.
+
+    Returns
+    -------
+    pd.DataFrame
+        `df` with columns ``labels`` (a new object; `df` is not changed).
+
+    Raises
+    ------
+    ValueError
+        If the column labels are not the parcel labels, or are duplicated.
+    """
+    labels = list(labels)
+    labels_str = [str(lab) for lab in labels]
+    if _has_positional_columns(df):
+        if df.shape[1] != len(labels):
+            logger.critical_raise(f"{what} has {df.shape[1]} columns, but {ref} has "
+                                  f"{len(labels)} parcels.", ValueError)
+        out = df.copy()
+        out.columns = labels
+        return out
+    cols_str = [str(c) for c in df.columns]
+    dups = sorted(set(c for c in cols_str if cols_str.count(c) > 1))
+    if dups:
+        logger.critical_raise(f"{what} has duplicated parcel labels: {dups[:5]}"
+                              f"{' ...' if len(dups) > 5 else ''}.", ValueError)
+    if set(cols_str) != set(labels_str) and labels_generated:
+        if df.shape[1] != len(labels):
+            logger.critical_raise(f"{what} has {df.shape[1]} columns, but {ref} has "
+                                  f"{len(labels)} parcels.", ValueError)
+        logger.info(f"{what}: {ref} has no parcel labels, so the columns are taken in the "
+                    "order of its image values (1, 2, ...).")
+        out = df.copy()
+        out.columns = labels
+        return out
+    if set(cols_str) != set(labels_str):
+        cols_set, labels_set = set(cols_str), set(labels_str)
+        missing = [lab for lab in labels_str if lab not in cols_set]
+        extra = [c for c in cols_str if c not in labels_set]
+        logger.critical_raise(
+            f"{what}: the column labels do not match the parcel labels of {ref}: "
+            f"{len(missing)} of {len(labels_str)} parcel labels are not in the data "
+            f"(e.g. {missing[:3]}), {len(extra)} of {len(cols_str)} columns are not "
+            f"parcels of {ref} (e.g. {extra[:3]}). Parcellated data are matched to the "
+            "parcellation by label, so the columns must be named with its parcel labels "
+            "(in any order). For a NiSpace parcellation, get them with "
+            "nispace.datasets.fetch_parcellation(...).get_labels(); tables from "
+            "nispace.datasets.fetch_reference(..., parcellation=...) already use them.",
+            ValueError)
+    out = df.copy()
+    out.columns = cols_str
+    out = out[labels_str]
+    out.columns = labels
+    if cols_str != labels_str:
+        logger.info(f"{what}: parcel columns reordered to match the labels of {ref}.")
+    return out
+
+
 def _signature_names(fun):
     """Explicit parameter names of `fun` (for close-match suggestions in _check_kwargs)."""
     import inspect
@@ -454,34 +546,6 @@ def dedupe_rows(X):
     return X_unique, inverse_idx
 
 
-def remove_nan(data, which="col"):
-    """Drop rows or columns containing NaN from an array/DataFrame/Series.
-
-    Plain numpy/pandas (no numba). Not currently called anywhere in NiSpace
-    (dead code) — kept as a public utility.
-
-    Parameters
-    ----------
-    data : np.ndarray, pd.DataFrame, or pd.Series
-        Input data.
-    which : {"col", "row"}, default="col"
-        Which axis to drop entries containing NaN along.
-
-    Returns
-    -------
-    Same type as `data`, with NaN-containing rows/columns removed.
-    """
-    if isinstance(data, np.ndarray):
-        axis = 0 if which=="col" else 1 # 0 drops cols, 1 drops rows
-        data = data[np.isnan(data.any(axis=axis))]
-    
-    elif isinstance(data, (pd.DataFrame, pd.Series)):
-        axis = 1 if which=="col" else 0 # 1 drops cols, 0 drops rows
-        data = data.dropna(axis=axis)
-        
-    return data
-
-
 def fill_nan(data, idx, idx_label=None, which="col"):
     """Re-insert all-NaN rows/columns at given positions (inverse of dropping them).
 
@@ -645,55 +709,6 @@ def mean_by_set_df(df, mean_by_set=True, weighted=True, mean_median="mean"):
     df_mean = pd.concat(df_mean)
 
     return df_mean
-
-
-def get_column_names(df_or_series, force_list=False):
-    """
-    Get column names from a DataFrame, the name from a Series, or None if input is a numpy array.
-    
-    Parameters:
-    df_or_series (pd.DataFrame, pd.Series, or np.ndarray): The DataFrame, Series, or numpy array to 
-    get the names from.
-    
-    Returns:
-    list or None: List of column names if input is a DataFrame, str if input is a Series, or None 
-    if input is a numpy array. If force_list is True, will always return a list.
-    """
-    if isinstance(df_or_series, pd.DataFrame):
-        names = df_or_series.columns.tolist()
-    elif isinstance(df_or_series, pd.Series):
-        names = df_or_series.name
-    elif isinstance(df_or_series, np.ndarray):
-        names = None
-    else:
-        raise TypeError("Input must be a pandas DataFrame, Series, or numpy array")
-    if force_list:
-        if not isinstance(names, list):
-            names = [names]
-    return names
-
-
-def lower(str_list):
-    """Lowercase a string, or each string element of a list (non-strings passed through).
-
-    Plain Python (no numpy/numba). Not currently called anywhere in NiSpace
-    (dead code) — everywhere lowercasing is actually needed, `api.py` uses
-    Python's builtin ``str.lower()`` directly instead.
-
-    Parameters
-    ----------
-    str_list : str or list
-        Input string, or list of strings/other objects.
-
-    Returns
-    -------
-    str or list
-        Lowercased string, or list with string elements lowercased.
-    """
-    if isinstance(str_list, str):
-        return str_list.lower()
-    elif isinstance(str_list, list):
-        return [s.lower() if isinstance(s, str) else s for s in str_list]
 
 
 def get_background_value(img, border_size=2):
@@ -1361,7 +1376,8 @@ def mirror_gifti(img, direction="left_to_right", match_r=False, mask=None):
     if return_array:
         return dat_mirr
     else:
-        return (nib.GiftiImage(darrays=dat_mirr[0]), nib.GiftiImage(darrays=dat_mirr[1]))
+        return tuple(nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(np.asarray(d, dtype=np.float32))])
+                     for d in dat_mirr)
     
 
 @njit(cache=True)

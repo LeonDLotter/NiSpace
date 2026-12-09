@@ -430,6 +430,9 @@ PolyForm Noncommercial License 1.0.0.
   step dict key that duplicates a workflow parameter raises. Check this in every function you
   add or touch, and add a test. `tests/test_kwargs_validation.py` lists the audited public
   functions.
+- Parcellated tables are matched to a parcellation (and to each other) by parcel label, never
+  by column position: use `nispace.utils.utils._align_parcel_columns` wherever such a table
+  meets a parcellation.
 - Docstrings follow numpydoc and are the user documentation; update them with the code.
 - `nispace/datalib/*.json` is generated from the data repository; do not edit by hand.
 - This file is checked by `tests/test_agents_md.py`: every function name and path it mentions

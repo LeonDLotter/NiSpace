@@ -138,3 +138,38 @@ def test_download_file_permissions_follow_umask(tmp_path, monkeypatch):
     reference.write_bytes(b"x")
     out = download("https://example.org/map.nii.gz", tmp_path / "map.nii.gz")
     assert os.stat(out).st_mode == os.stat(reference).st_mode
+
+
+# --- load_img(override_file_format=...) ---
+
+def test_load_img_override_format_does_not_touch_the_file(tmp_path):
+    # used to rename the user's file to the new extension
+    import nibabel as nib
+    from nispace.io import load_img
+    arr = np.arange(27, dtype=np.float32).reshape(3, 3, 3)
+    for ext, saved in [(".nii.gz", "a.nii.gz"), (".nii", "b.nii")]:
+        nib.save(nib.Nifti1Image(arr, np.eye(4)), tmp_path / saved)
+        src = tmp_path / f"{saved}.download"  # no recognized extension
+        (tmp_path / saved).rename(src)
+        img = load_img(src, override_file_format=ext)
+        np.testing.assert_array_equal(img.get_fdata(), arr)
+        assert src.exists() and sorted(p.name for p in tmp_path.iterdir() if p.stem.startswith(saved[0])) == [src.name]
+    gii = nib.GiftiImage(darrays=[nib.gifti.GiftiDataArray(np.arange(4, dtype=np.float32))])
+    nib.save(gii, tmp_path / "c.gii")
+    (tmp_path / "c.gii").rename(tmp_path / "c.download")
+    np.testing.assert_array_equal(
+        load_img(tmp_path / "c.download", override_file_format=".gii").agg_data(), np.arange(4))
+    assert (tmp_path / "c.download").exists() and not (tmp_path / "c.gii").exists()
+
+
+def test_compress_nifti_falls_back_to_uncompressed(tmp_path):
+    # the .nii.gz attempt renamed the file, so the .nii fallback could never find it
+    import nibabel as nib
+    from nispace.utils.utils_datasets import _compress_nifti
+    arr = np.arange(8, dtype=np.float64).reshape(2, 2, 2)
+    nib.save(nib.Nifti1Image(arr, np.eye(4)), tmp_path / "u.nii")
+    (tmp_path / "u.nii").rename(tmp_path / "u.raw")
+    _compress_nifti(tmp_path / "u.raw", tmp_path / "out.nii.gz")
+    out = nib.load(tmp_path / "out.nii.gz")
+    np.testing.assert_array_equal(out.get_fdata(), arr)
+    assert out.get_data_dtype() == np.float32

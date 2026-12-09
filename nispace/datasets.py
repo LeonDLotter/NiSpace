@@ -769,12 +769,11 @@ def _apply_collection_filter(#dataset: str,
         if "weight" not in collection_df.columns:
             lgr.warning("Collection does not seem to contain weights, will not apply weight filter.")
         else:
-            collection_df = (
-                collection_df
-                .groupby("set", sort=False)
-                .apply(lambda x: x[x.weight >= x.weight.quantile(weight_quantile)])
-                .reset_index(drop=True)
-            )
+            # transform/nlargest, not groupby().apply(): pandas >= 3 no longer passes the
+            # grouping column to apply(), which dropped the 'set' column
+            _q = (collection_df.groupby("set", sort=False)["weight"]
+                  .transform(lambda w: w.quantile(weight_quantile)))
+            collection_df = collection_df[collection_df["weight"] >= _q].reset_index(drop=True)
             lgr.info(f"Filtered to maps with weights >= quantile {weight_quantile} within each set.")
 
     # Apply top-n filter
@@ -782,12 +781,9 @@ def _apply_collection_filter(#dataset: str,
         if "weight" not in collection_df.columns:
             lgr.warning("Collection does not seem to contain weights, will not apply set_top_n filter.")
         else:
-            collection_df = (
-                collection_df
-                .groupby("set", sort=False, group_keys=False)
-                .apply(lambda x: x.nlargest(set_top_n, "weight"))
-                .reset_index(drop=True)
-            )
+            _keep = (collection_df.groupby("set", sort=False)["weight"]
+                     .nlargest(set_top_n).index.get_level_values(-1))
+            collection_df = collection_df.loc[_keep].reset_index(drop=True)
             lgr.info(f"Filtered to the top {set_top_n} maps by weight within each set.")
             
     # Apply absolute weight filter
@@ -801,6 +797,7 @@ def _apply_collection_filter(#dataset: str,
                 in zip(weight_range, (-np.inf, np.inf))
             ]
             collection_df = collection_df[collection_df["weight"].between(*weight_range, inclusive="both")]
+            collection_df = collection_df.reset_index(drop=True)
             lgr.info(f"Filtered to {len(collection_df['set'].unique())} collection sets with weights between "
                     f"{weight_range[0]} and {weight_range[1]}.")
         
@@ -823,9 +820,13 @@ def _apply_collection_filter(#dataset: str,
                 lgr.critical_raise(f"No collection sets found with between {set_size_range[0]} and "
                                    f"{set_size_range[1]} maps. Adjust the 'set_size_range' parameter.",
                                    ValueError)
-            filtered_map_files = list( set(filtered_map_files).intersection(set(collection_df["map"])) )
             lgr.info(f"Filtered to {n_sets} collection sets with between "
                      f"{set_size_range[0]} and {set_size_range[1]} maps.")
+
+    # the returned maps follow every filter above (order kept)
+    _kept = set(collection_df["map"])
+    filtered_map_files = [f for f in filtered_map_files
+                          if (_rm_ext(f.name) if isinstance(f, Path) else f) in _kept]
 
     return collection_df, filtered_map_files
 
@@ -1132,6 +1133,14 @@ def fetch_reference(dataset: str,
             parcellation = parcellation._name
     elif bilateral and parcellation is None:
         lgr.warning("bilateral=True has no effect without a parcellation.")
+
+    if collection is not None and not isinstance(collection, str):
+        lgr.critical_raise(
+            f"'collection' must be the name of an integrated collection (str), got "
+            f"{type(collection).__name__}. For custom sets, load the maps with "
+            "fetch_reference() and group them with "
+            "apply_collection(data, fetch_collection(<your collection>)).",
+            TypeError)
 
     # Check dataset availability
     if isinstance(dataset, str):

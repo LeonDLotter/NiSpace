@@ -55,9 +55,9 @@ from .stats.effectsize import rzscore_nan, zscore_nan
 from .stats.pasta import pasta_p, _pasta_options, _parse_hemi as _parse_pasta_hemi
 from .cv import _get_dist_dep_splits, _get_rand_splits
 from .plotting import nice_stats_labels, brainplot, _p_label, _z_regression_label
-from .utils.utils import (set_log, _resolve_renamed, _check_kwargs, _signature_names, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
+from .utils.utils import (set_log, _resolve_renamed, _check_kwargs, _align_parcel_columns, _has_positional_columns, _signature_names, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
                           hemi_from_labels,
-                          mean_by_set_df, get_column_names, lower, print_arg_pairs,
+                          mean_by_set_df, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
                           _null_label, _strip_null_field)
 
@@ -904,16 +904,18 @@ class NiSpace:
         #             break
         #     self._parc_dist_mat["null_maps"] = dist_mat[0] if len(dist_mat) == 1 else dist_mat
             
-        ## check data indices
-        if all(self._X.columns != self._Y.columns):
-            lgr.warning("Parcel labels (column names) differ between 'x' & 'y' dataframes! "
-                        "Using 'x' labels for both.")
-            self._Y.columns = self._X.columns.copy()
-        if self._Z is not None:
-            if all(self._X.columns != self._Z.columns):
-                lgr.warning("Parcel labels (column names) differ between 'x'/'y' & 'z' dataframes! "
-                            "Using 'x' labels for both.")
-                self._Z.columns = self._X.columns.copy()
+        ## match parcels between x, y and z by label (never by column position): the labels of
+        ## the first labelled table are the reference (with a parcellation, all tables already
+        ## carry its labels); tables with default integer columns are read in that order
+        _tabs = {"x": self._X, "y": self._Y, "z": self._Z}
+        _ref = next((k for k, t in _tabs.items()
+                     if t is not None and not _has_positional_columns(t)), None)
+        if _ref is not None:
+            for k, t in _tabs.items():
+                if t is not None and k != _ref:
+                    _tabs[k] = _align_parcel_columns(lgr, t, _tabs[_ref].columns,
+                                                     f"'{k}' data", ref=f"'{_ref}' data")
+            self._X, self._Y, self._Z = _tabs["x"], _tabs["y"], _tabs["z"]
         
         ## deal with nan's
         self._nan_bool = pd.concat([self._X, self._Y, self._Z], axis=0).isnull().any(axis=0)

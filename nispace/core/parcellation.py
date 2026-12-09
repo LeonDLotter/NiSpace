@@ -218,6 +218,9 @@ class Parcellation:
         self._cx_dist_mat = None     # loaded cx dist_mat (combined only)
         self._cx_dist_mat_spec = None  # lazy-load spec for cx dist_mat (combined only)
         self._labels = np.array(labels) if labels is not None else None
+        # True when the parcellation came without labels and its parcels are named by image
+        # value ('1', '2', ...): tables can then not be matched to it by label
+        self._labels_generated = False
         self._symmetric = symmetric
 
         # --- per-space storage (keyed by space name string) ---
@@ -801,6 +804,7 @@ class Parcellation:
         # if _labels not yet set, fall back to integer labels
         if self._labels is None:
             self._labels = labels_img.astype(str)
+            self._labels_generated = True
 
         # idc_byhemi
         # already fitted (e.g. repeated activation): keep the stored indices

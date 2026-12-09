@@ -87,6 +87,18 @@ def test_input_types_give_same_image(x, fake_parcellation, fake_parc_data, as_ty
         np.testing.assert_array_equal(np.ma.filled(a, np.nan), np.ma.filled(b, np.nan))
 
 
+@pytest.mark.parametrize("as_type", ["dataframe", "series"])
+def test_tabular_data_matched_to_parcels_by_label(x, fake_parcellation, as_type):
+    ref = [im.get_array() for im in _images(brainplot(x.iloc[[0]], parcellation=fake_parcellation)[0])]
+    shuffled = list(np.random.default_rng(1).permutation(x.columns))
+    data = x.iloc[[0]][shuffled] if as_type == "dataframe" else x.iloc[0][shuffled]
+    got = [im.get_array() for im in _images(brainplot(data, parcellation=fake_parcellation)[0])]
+    for a, b in zip(got, ref):
+        np.testing.assert_array_equal(np.ma.filled(a, np.nan), np.ma.filled(b, np.nan))
+    with pytest.raises(ValueError, match="do not match the parcel labels"):
+        brainplot(x.iloc[[0]].rename(columns=lambda c: c + "_"), parcellation=fake_parcellation)
+
+
 def test_raw_nifti_input(bg):
     fig, axes = brainplot(bg)
     assert len(axes) == 1 and _images(fig)

@@ -29,8 +29,7 @@ except ImportError:
 
 import logging
 lgr = logging.getLogger(__name__)
-from .stats.coloc import corr
-from .utils.utils import set_log, _check_kwargs
+from .utils.utils import set_log, _check_kwargs, _align_parcel_columns
 from .core.nullmaps import NullMaps
 
 def _dist_mat_from_coords(coords, dtype=np.float32):
@@ -176,57 +175,6 @@ def _symmetrize_nans(data_1d, idc):
         data_1d[i_idc] = np.where(isnan, np.nan, data_1d[i_idc])
     # return
     return data_1d
-
-def correlate_hemis_parc(data, parc_idc_lh=None, parc_idc_rh=None, rank=False):
-    """Per-row left/right-hemisphere correlation of parcellated data.
-
-    Plain numpy, using :func:`nispace.stats.coloc.corr` (not numba itself,
-    but the underlying `corr` call is numba-jitted). Not currently called
-    anywhere in NiSpace (dead code) — kept as a standalone diagnostic
-    utility, e.g. for sanity-checking left-right symmetry of a map.
-
-    Parameters
-    ----------
-    data : array-like
-        1D (single map) or 2D (``n_maps, n_parcels``) parcellated data;
-        1D input is treated as a single row.
-    parc_idc_lh, parc_idc_rh : array-like of int, optional
-        Column positions belonging to the left/right hemisphere. Default:
-        split the columns into two equal halves.
-    rank : bool, default=False
-        Rank-transform before correlating (Spearman instead of Pearson).
-
-    Returns
-    -------
-    np.ndarray
-        Shape ``(n_maps,)``; per-row LH-RH correlation. NaN pairs are
-        excluded per row; rows with fewer than 2 valid pairs or zero
-        variance in either hemisphere give NaN.
-    """
-    data = np.atleast_2d(np.array(data))
-    n = data.shape[1]
-    n_hemi = n // 2
-    if parc_idc_lh is None:
-        parc_idc_lh = np.arange(n_hemi)
-    if parc_idc_rh is None:
-        parc_idc_rh = np.arange(n_hemi, n)
-    parc_idc_lh = np.array(parc_idc_lh)
-    parc_idc_rh = np.array(parc_idc_rh)
-    data_lh = data[:, parc_idc_lh]
-    data_rh = data[:, parc_idc_rh]
-    r = []
-    for i in range(data.shape[0]):
-        lh, rh = data_lh[i,:], data_rh[i,:]
-        notnan = ~(np.isnan(lh) | np.isnan(rh))
-        lh_sel, rh_sel = lh[notnan], rh[notnan]
-        # ddof=0: zero-variance guard only, choice doesn't affect the degenerate-
-        # case detection, pinned for consistency
-        if len(lh_sel) < 2 or np.std(lh_sel, ddof=0) == 0 or np.std(rh_sel, ddof=0) == 0:
-            r.append(np.nan)
-        else:
-            r.append(corr(lh_sel, rh_sel, rank=rank))
-    return np.array(r)
-
 
 def find_parcel_hemispheres(parcellation):
     """Auto-detect per-parcel hemisphere membership for a parcellation.
@@ -1813,7 +1761,10 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
     data : array-like, pandas Series, or pandas DataFrame
         One or more parcellated maps to generate nulls for, shape ``(n_parcels,)`` or
         ``(n_maps, n_parcels)``. A DataFrame's index (or a Series' name) becomes the label(s)
-        attached to the returned :class:`~nispace.core.nullmaps.NullMaps`.
+        attached to the returned :class:`~nispace.core.nullmaps.NullMaps`. With a
+        :class:`~nispace.core.parcellation.Parcellation` object, DataFrame columns (Series
+        index) are matched to its parcels by label, in any order, and the null maps follow
+        the parcellation's order; arrays are read in parcellation order.
     parcellation : Parcellation, NIfTI image, GIfTI image, tuple of two GIfTI images, str, or None
         The parcellation the data is defined on. Passing a :class:`~nispace.core.parcellation.Parcellation`
         object is preferred — it lets this function reuse already-cached distance/spin matrices
@@ -1959,6 +1910,16 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
     cx_kwargs = {k: v for k, v in kwargs.items() if k in cx_opts}
     sc_kwargs = {k: v for k, v in kwargs.items() if k in sc_opts}
 
+    # labelled parcellated data + Parcellation object: match parcels by label, not position
+    from .core.parcellation import Parcellation as _Parcellation
+    if (isinstance(parcellation, _Parcellation) and parcellation._labels is not None
+            and isinstance(data, (pd.DataFrame, pd.Series))):
+        _df = data.to_frame().T if isinstance(data, pd.Series) else data
+        data = _align_parcel_columns(
+            lgr, _df, parcellation._labels, "'data'",
+            ref=f"parcellation '{parcellation._name}'" if parcellation._name else "the parcellation",
+            labels_generated=getattr(parcellation, "_labels_generated", False))
+
     # input data (needed before split path so data_labs is available)
     if not isinstance(data, (pd.DataFrame, pd.Series, np.ndarray)):
         lgr.critical_raise(f"Input data not array-like! Type: {type(data)}",
@@ -1976,7 +1937,6 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
 
     # accept Parcellation object: unpack to flat image/space/index parameters
     if parcellation is not None:
-        from .core.parcellation import Parcellation as _Parcellation
         if isinstance(parcellation, _Parcellation):
             _parc = parcellation
             if parc_name is None:
@@ -2373,25 +2333,25 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                     "Disabling lr_mirror_dist_mat.")
         lr_mirror_dist_mat = False
 
-    # check if separate indices for hemispheres are provided as tuple of arrays
-    if parc_idc_lh is not None and parc_idc_rh is not None:
-        if not isinstance(parc_idc_lh, (list, np.ndarray)) or not isinstance(parc_idc_rh, (list, np.ndarray)):
-            lgr.warning("'parc_idc_lh' and 'parc_idc_rh' must be lists or arrays! Setting both to None!")
-            parc_idc_lh, parc_idc_rh = None, None
-    elif parc_idc_lh is None and parc_idc_rh is None:
-        pass
-    else:
-        for var, idc in [("parc_idc_lh", parc_idc_lh), ("parc_idc_rh", parc_idc_rh)]:
-            if idc is not None:
-                if not isinstance(idc, (list, np.ndarray)):
-                    lgr.warning(f"'{var}' must be a list or array! Setting '{var}' to None!")
-                    locals()[var] = None
-                else:
-                    lgr.warning(f"Only indices of {var} provided, inferring indices of other hemisphere!")
-                    if var == "parc_idc_lh":
-                        parc_idc_rh = np.setdiff1d(np.arange(data.shape[1]), idc)
-                    else:
-                        parc_idc_lh = np.setdiff1d(np.arange(data.shape[1]), idc)
+    # hemisphere indices: any 1D integer array-like (list, tuple, array, range)
+    def _as_idc(idc, name):
+        if idc is None:
+            return None
+        arr = np.asarray(idc)
+        if arr.ndim != 1 or not (arr.size == 0 or np.issubdtype(arr.dtype, np.integer)):
+            lgr.critical_raise(f"'{name}' must be a 1D sequence of integer parcel indices, "
+                               f"got {type(idc).__name__} with shape {arr.shape} and dtype "
+                               f"{arr.dtype}.", TypeError)
+        return arr
+    parc_idc_lh = _as_idc(parc_idc_lh, "parc_idc_lh")
+    parc_idc_rh = _as_idc(parc_idc_rh, "parc_idc_rh")
+    if (parc_idc_lh is None) != (parc_idc_rh is None):
+        if parc_idc_lh is not None:
+            lgr.warning("Only indices of parc_idc_lh provided, inferring indices of other hemisphere!")
+            parc_idc_rh = np.setdiff1d(np.arange(data.shape[1]), parc_idc_lh)
+        else:
+            lgr.warning("Only indices of parc_idc_rh provided, inferring indices of other hemisphere!")
+            parc_idc_lh = np.setdiff1d(np.arange(data.shape[1]), parc_idc_rh)
             
     # auto-detect split_hemi: True for surface (tuple dist_mat), False for volumetric
     if split_hemi is None:

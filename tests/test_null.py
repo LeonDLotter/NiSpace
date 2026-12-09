@@ -633,3 +633,21 @@ def test_generate_null_maps_seed_plus_i_multirow(
             n_nulls=n_nulls, seed=seed_base + i, n_proc=1, verbose=False,
         )
         np.testing.assert_array_equal(nulls.data[i], single.data[0])
+
+
+def test_generate_null_maps_hemisphere_indices_any_integer_sequence(fake_parc_data):
+    # tuple/range indices used to be "set to None" via a no-op locals() assignment and then
+    # crashed in np.concatenate; any 1D integer sequence now works, and one hemisphere's
+    # indices are completed with the complement
+    dist_mat = fake_parc_data[2]["dist_mat"]
+    data = np.random.default_rng(0).normal(size=(2, 24))
+    kw = dict(parcellation=None, dist_mat=dist_mat, parc_space="MNI152", split_hemi=True,
+              n_nulls=5, seed=1, verbose=False)
+    ref, _ = generate_null_maps("moran", data, parc_idc_lh=np.arange(12),
+                                parc_idc_rh=np.arange(12, 24), **kw)
+    for lh, rh in [(list(range(12)), list(range(12, 24))), (tuple(range(12)), range(12, 24)),
+                   (tuple(range(12)), None), (None, range(12, 24))]:
+        got, _ = generate_null_maps("moran", data, parc_idc_lh=lh, parc_idc_rh=rh, **kw)
+        np.testing.assert_array_equal(got.data, ref.data)
+    with pytest.raises(TypeError, match="parc_idc_lh"):
+        generate_null_maps("moran", data, parc_idc_lh=np.arange(12) + 0.5, **kw)

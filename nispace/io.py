@@ -13,7 +13,7 @@ from neuromaps import images
 
 import logging
 lgr = logging.getLogger(__name__)
-from .utils.utils import set_log
+from .utils.utils import set_log, _align_parcel_columns
 from .parcellate import Parcellater
 
 def parcellate_data(data,
@@ -42,7 +42,9 @@ def parcellate_data(data,
         The imaging data to be parcellated. Lists/dicts are treated as paths or
         loaded nifti/gifti images (dict values become the data, dict keys become
         `data_labels`); DataFrames/Series/ndarrays are treated as already-parcellated
-        data of shape (n_files, n_parcels).
+        data of shape (n_files, n_parcels). With `parc_labels` (or a Parcellation),
+        DataFrame columns (Series index) are matched to the parcels by label, in any
+        order; default integer columns 0..n-1 and ndarrays are read in parcellation order.
     data_labels : list, optional
         Labels for the input data. If not given, derived from file basenames (list
         input) or from the DataFrame/Series index/name (already-parcellated input).
@@ -114,7 +116,8 @@ def parcellate_data(data,
     TypeError
         If the input data type is not recognized.
     ValueError
-        If the resampling target is invalid.
+        If the resampling target is invalid, or if the column labels of DataFrame/Series
+        input are not the parcel labels.
 
     Notes
     -----
@@ -125,7 +128,10 @@ def parcellate_data(data,
 
     # unpack Parcellation object into flat args (lazy import avoids circular dependency)
     from .core.parcellation import Parcellation
+    parc_labels_generated = False
     if isinstance(parcellation, Parcellation):
+        parc_labels_generated = (parc_labels is None
+                                 and getattr(parcellation, "_labels_generated", False))
         # bilateral surface parcellating is not yet supported
         if getattr(parcellation, "_bilateral", False) and parcellation._space is not None:
             active_space = parcellation._space or ""
@@ -332,18 +338,24 @@ def parcellate_data(data,
         df_parc = pd.DataFrame(
             data=data.values,
             index=data_labels if data_labels is not None else data.index,
-            columns=parc_labels if parc_labels is not None else data.columns
+            columns=data.columns
         )
+        if parc_labels is not None:
+            df_parc = _align_parcel_columns(lgr, df_parc, parc_labels, "Parcellated data",
+                                            labels_generated=parc_labels_generated)
     
     ## case series
     elif isinstance(data, pd.Series):
         lgr.info("Input type: Series, assuming parcellated data with shape (1, n_parcels).")
         df_parc = pd.DataFrame(
             data=data.values,
-            index=parc_labels if parc_labels is not None else data.index, 
+            index=data.index,
             columns=data_labels if data_labels is not None else [data.name],
         )
         df_parc = df_parc.T
+        if parc_labels is not None:
+            df_parc = _align_parcel_columns(lgr, df_parc, parc_labels, "Parcellated data",
+                                            labels_generated=parc_labels_generated)
     
     ## case not defined
     else:
@@ -413,6 +425,20 @@ def write_json(json_dict, json_path):
     return json_path
 
 
+def _load_as(path, ext):
+    """Load the image file `path` as if it had extension `ext` (fully into memory),
+    without touching the file: the format is read from a temporary copy."""
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp) / f"img{ext}"
+        shutil.copyfile(path, tmp_path)
+        if ext.startswith(".nii"):
+            img = images.load_nifti(str(tmp_path))
+            return nib.Nifti1Image(np.asanyarray(img.dataobj), img.affine, img.header)
+        return images.load_gifti(str(tmp_path))  # GIfTI is read completely on load
+
+
 def load_img(img, override_file_format=False):
     """
     Load one or more nifti/gifti images, passing through already-loaded objects.
@@ -424,8 +450,8 @@ def load_img(img, override_file_format=False):
         elements (e.g. left/right hemisphere gifti paths). Also accepts ``.curv``
         FreeSurfer morphometry files, wrapped into a `nib.GiftiImage`.
     override_file_format : {False, '.nii', '.nii.gz', '.gii', '.gii.gz'}, default False
-        If given, rename+reinterpret path inputs with an unrecognized extension as
-        this format before loading, instead of raising.
+        If given, load path inputs with an unrecognized extension as this format
+        instead of raising (the file itself is not changed).
 
     Returns
     -------
@@ -462,13 +488,11 @@ def load_img(img, override_file_format=False):
             if i.endswith(".nii") or i.endswith(".nii.gz"):
                 i = images.load_nifti(i)
             elif override_file_format in [".nii", ".nii.gz"]:
-                i = Path(i).rename(Path(i).with_suffix(override_file_format))
-                i = images.load_nifti(i)
+                i = _load_as(i, override_file_format)
             elif i.endswith(".gii") or i.endswith(".gii.gz"):
                 i = images.load_gifti(i)
             elif override_file_format in [".gii", ".gii.gz"]:
-                i = Path(i).rename(Path(i).with_suffix(override_file_format))
-                i = images.load_gifti(i)
+                i = _load_as(i, override_file_format)
             elif i.endswith(".curv"):
                 i = nib.GiftiImage(
                     darrays=[nib.gifti.GiftiDataArray(data=nib.freesurfer.read_morph_data(i))]
