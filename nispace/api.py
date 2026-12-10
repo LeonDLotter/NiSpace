@@ -55,7 +55,7 @@ from .stats.effectsize import rzscore_nan, zscore_nan
 from .stats.pasta import pasta_p, _pasta_options, _parse_hemi as _parse_pasta_hemi
 from .cv import _get_dist_dep_splits, _get_rand_splits
 from .plotting import nice_stats_labels, brainplot, _p_label, _z_regression_label
-from .utils.utils import (set_log, _resolve_renamed, _check_kwargs, _align_parcel_columns, _has_positional_columns, _signature_names, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
+from .utils.utils import (set_log, _restore_log_level, _resolve_renamed, _check_kwargs, _align_parcel_columns, _has_positional_columns, _signature_names, _quiet, _verbose_scope, fill_nan, _get_df_string, _lower_strip_ws,
                           hemi_from_labels,
                           mean_by_set_df, print_arg_pairs,
                           _parse_df_string, _parse_bool, dedupe_rows,
@@ -310,6 +310,13 @@ def _z_name_entries(z):
 # ==================================================================================================
 # DEFINE CLASS
 # ==================================================================================================
+
+_PASTA_POOL_HINT = ("To test the mean colocalization across Y maps, test the mean Y map instead: "
+                    "NiSpace(..., standardize='xyz') (Y z-scored per map), then "
+                    "transform_y('mean(y)'), colocalize('pearson') and permute('maps', "
+                    "maps_method='pasta'). The stored colocalization is then the correlation "
+                    "with the mean map.")
+
 
 class NiSpace:
     """
@@ -653,6 +660,7 @@ class NiSpace:
 
     # FIT ==========================================================================================
     
+    @_restore_log_level
     def fit(self, **kwargs):
         """
         "Fit" the NiSpace class instance, i.e., check input and apply parcellation if necessary.
@@ -993,6 +1001,7 @@ class NiSpace:
 
     # REDUCE DIMENSIONS ============================================================================
     
+    @_restore_log_level
     def reduce_x(self, reduction, 
                  mean_by_set=False, weighted_mean=False,
                  n_components=None, min_ev=None, fa_method="minres", fa_rotation="promax",
@@ -1189,6 +1198,7 @@ class NiSpace:
     
     # CLEAN ========================================================================================
     
+    @_restore_log_level
     def clean_y(self, how,
                 covariates_within=None,
                 covariates_between=None,
@@ -1354,6 +1364,7 @@ class NiSpace:
     
     # TRANSFORM Y ==================================================================================    
         
+    @_restore_log_level
     def transform_y(self, transform, groups=None, subjects=None, Y=None,
                     Y_name="Y", store=True, verbose=None):
         """
@@ -1647,6 +1658,7 @@ class NiSpace:
     
     # TRANSFORM Z ==================================================================================
     
+    @_restore_log_level
     def transform_z(self, transform="Y", groups="Y", subjects="Y",
                     replace=True, verbose=None):
         """
@@ -1721,6 +1733,7 @@ class NiSpace:
     
     # COLOCALIZE ===================================================================================
 
+    @_restore_log_level
     def colocalize(self, method=None, X_reduction=None, Y_transform=None, xsea=None,
                    xsea_aggregation_method="mean",
                    regress_z=True, zy_matched=False,
@@ -1826,8 +1839,7 @@ class NiSpace:
             members when ``xsea`` is active: ``"mean"``, ``"median"``,
             ``"absmean"``, ``"absmedian"``, ``"weightedmean"``, or
             ``"weightedabsmean"`` (the weighted variants require a ``"weight"``
-            MultiIndex level on X; fall back to unweighted with a warning if
-            missing). If ``None``, auto-selects ``"weightedmean"`` when X has a
+            MultiIndex level on X; ``ValueError`` if it is missing). If ``None``, auto-selects ``"weightedmean"`` when X has a
             ``"weight"`` MultiIndex level, otherwise ``"mean"`` (logged via an
             info message). If an explicit non-``None``, non-weighted method is
             given while X does have a ``"weight"`` level, a warning notes the
@@ -2018,9 +2030,11 @@ class NiSpace:
                             f"'{xsea_aggregation_method}' does not use it! Consider 'weightedmean' "
                             "or 'weightedabsmean' to make use of the weights.")
             if "weighted" in xsea_aggregation_method and "weight" not in X.index.names:
-                lgr.warning("Weighted XSEA requires X data to have a MultiIndex with a 'weight' level! "
-                            "Will not use weights.")
-                xsea_aggregation_method = xsea_aggregation_method.replace("weighted", "")
+                lgr.critical_raise(
+                    f"xsea_aggregation_method='{xsea_aggregation_method}' needs a 'weight' "
+                    "MultiIndex level on X (e.g. a collection with weights). Use "
+                    f"'{xsea_aggregation_method.replace('weighted', '')}' for these data.",
+                    ValueError)
             X_arr = {set_name: np.array(set_X, dtype=self._dtype) 
                      for set_name, set_X in X.groupby(level="set", sort=False)}
             if "weighted" in xsea_aggregation_method:
@@ -3038,9 +3052,10 @@ class NiSpace:
 
     # PERMUTE ======================================================================================
 
+    @_restore_log_level
     def permute(self, what, method=None, X_reduction=None, Y_transform=None, xsea=None,
                 n_perm=None,
-                maps_which="X", maps_nulls=None, maps_method=None, maps_options=None,
+                maps_which=None, maps_nulls=None, maps_method=None, maps_options=None,
                 maps_batch_size=None,
                 memmap_path=None,
                 dist_mat=None,
@@ -3072,8 +3087,8 @@ class NiSpace:
             be subjects, studies, tracer targets, or any unit for which one map
             exists in each modality.
             Allowed combinations for multi-element lists: ``["maps", "groups"]``,
-            ``["maps", "sets"]``, ``["groups", "sets"]``. Three-way simultaneous
-            permutation is not supported and falls back to ``["groups", "sets"]``.
+            ``["maps", "sets"]``, ``["groups", "sets"]``. Other combinations, e.g. the
+            three-way ``["maps", "groups", "sets"]``, raise ``ValueError``.
             ``"pairs"`` cannot be combined with other modes.
         method : str, optional
             Colocalization method. Defaults to the method used in the last
@@ -3091,7 +3106,9 @@ class NiSpace:
             maps uses the first ``n_perm`` of them.
         maps_which : str or list of str, optional
             Which data to generate null maps for: ``"X"``, ``"Y"``, or
-            ``["X", "Y"]``. Default is ``"X"``.
+            ``["X", "Y"]``. Default: ``"X"``; with ``what=["maps", "groups"]`` always
+            ``"X"`` and with ``what=["maps", "sets"]`` always ``"Y"`` (another value raises
+            ``ValueError``). Only for map permutation (``TypeError`` otherwise).
         maps_nulls : dict, optional
             Pre-computed null maps as ``{map_name: array(n_perm, n_parcels)}``.
             Bypasses null map generation entirely. Raises ``ValueError`` if keys
@@ -3118,9 +3135,9 @@ class NiSpace:
             :cite:`dutilleul1993`, and the correlation is tested with N_eff - 2 degrees
             of freedom. Only for ``what="maps"`` with ``"pearson"`` or ``"spearman"``
             colocalizations (no Z regression, multivariate methods, XSEA, or
-            ``binary_y``); one p-value per Y × X pair. ``n_perm``, ``maps_which``,
-            ``pooled_p`` and ``memmap_path`` have no effect; results are stored under
-            the requested ``maps_which``. Null-distribution-based corrections
+            ``binary_y``); one p-value per Y × X pair. ``n_perm``, ``pooled_p`` (other
+            than ``False``), ``memmap_path`` and ``maps_batch_size`` raise ``TypeError``;
+            results are stored under the requested ``maps_which``. Null-distribution-based corrections
             (``maxT``, ``minP``, ...) are not available. To test the mean
             colocalization across several Y maps (the counterpart of
             ``pooled_p="mean"``), test the mean of the z-scored Y maps instead:
@@ -3250,14 +3267,12 @@ class NiSpace:
             ``"mean"`` or ``"median"`` (average first, one p-value per X map),
             ``False`` (one p-value per Y×X pair),
             ``"auto"`` (default) — ``False`` for single-Y, ``"mean"`` otherwise.
-            For ``what="groups"``, ``pooled_p`` is not a free choice — it always
-            answers a group-level question and is forced to ``"mean"``
-            regardless of what is passed (with a warning if the requested value
-            conflicts), including when ``"auto"`` would otherwise resolve to
-            ``False``.
+            For ``what="groups"``, ``pooled_p`` is not a free choice: it always
+            answers a group-level question and is ``"mean"``; another value raises
+            ``ValueError``.
             For ``what="pairs"``, within-pair coupling is always aggregated
-            across pairs; ``"mean"`` and ``"median"`` are both valid and control
-            the aggregation function; ``False`` falls back to ``"mean"``.
+            across pairs; ``"mean"`` and ``"median"`` control the aggregation
+            function; ``False`` raises ``ValueError``.
             For a correlation-based ``method`` (``"pearson"``/``"spearman"``), this pooling always
             averages/medians the ``"rho"`` values on the Fisher-z scale --
             never raw, bounded correlation coefficients -- regardless of
@@ -3336,6 +3351,19 @@ class NiSpace:
                         "replaces null maps and cannot be combined with group, set or pair "
                         "permutation.", ValueError)
                 _is_pasta = True
+                _no_effect = [name for name, given in (
+                    ("n_perm", n_perm not in (None, "auto")),
+                    ("pooled_p", pooled_p not in ("auto", False)),
+                    ("memmap_path", memmap_path is not None),
+                    ("maps_batch_size", maps_batch_size is not None),
+                ) if given]
+                if _no_effect:
+                    lgr.critical_raise(
+                        f"maps_method='pasta' uses no null maps, so {', '.join(_no_effect)} "
+                        "would have no effect. PaSTA gives one p-value per Y × X pair "
+                        "(pooled_p=False)."
+                        + (f" {_PASTA_POOL_HINT}" if "pooled_p" in _no_effect else ""),
+                        TypeError)
         if _is_pasta:
             lgr.info("*** NiSpace.permute() - Estimate parametric p values (PaSTA). ***")
         else:
@@ -3375,11 +3403,9 @@ class NiSpace:
         # validate/resolve the requested combination of permutation targets against
         # the central registry (raises for anything not defined there)
         try:
-            what, perm_info, maps_which, combo_warnings = _resolve_permute_combo(what, maps_which)
-        except ValueError as e:
-            lgr.critical_raise(str(e), ValueError)
-        for w in combo_warnings:
-            lgr.warning(w)
+            what, perm_info, maps_which = _resolve_permute_combo(what, maps_which)
+        except (ValueError, TypeError) as e:
+            lgr.critical_raise(str(e), type(e))
         lgr.info(f"Permutation of: {perm_info}.")
 
         ## resolve n_perm: None/"auto" -> inherit from provided null maps, else 10000
@@ -3634,9 +3660,7 @@ class NiSpace:
                 zy_matched=zy_matched, regress_z=regress_z, X_obs=_X_obs,
                 Y_obs=_Y_trans_obs if Y_transform else _Y_obs, maps_which=maps_which,
                 pasta_kwargs=pasta_kwargs, dist_mat=dist_mat, dist_mat_kwargs=dist_mat_kwargs,
-                p_tails=p_tails, pooled_p=pooled_p,
-                n_perm_given=_n_perm_arg not in (None, "auto"),
-                memmap_path=memmap_path, seed=seed, n_proc=n_proc, store=store,
+                p_tails=p_tails, seed=seed, n_proc=n_proc, store=store,
                 force_dict=force_dict,
             )
 
@@ -3670,11 +3694,10 @@ class NiSpace:
             if pooled_p == "auto" or pooled_p is True:
                 pooled_p = "mean"
             elif pooled_p is False:
-                lgr.warning(
-                    "pooled_p=False is not supported for what='pairs' (within-pair "
-                    "coupling is always aggregated across pairs). Falling back to 'mean'."
-                )
-                pooled_p = "mean"
+                lgr.critical_raise(
+                    "pooled_p=False is not possible with what='pairs': the within-pair "
+                    "coupling is always aggregated across pairs. Use 'mean' or 'median'.",
+                    ValueError)
             elif pooled_p not in ("mean", "median"):
                 lgr.critical_raise(f"pooled_p must be 'auto', 'mean', 'median' or False, got "
                                    f"{pooled_p!r}.", ValueError)
@@ -3776,9 +3799,7 @@ class NiSpace:
         # (still possibly "auto") for any other what (maps/sets/pairs), where
         # pooled_p remains a free, meaningful choice resolved by the generic
         # auto-resolution block below.
-        pooled_p, mode_warning = _resolve_permute_mode_settings(what, pooled_p)
-        if mode_warning:
-            lgr.warning(mode_warning)
+        pooled_p = _resolve_permute_mode_settings(what, pooled_p)
 
         if pooled_p:
             if pooled_p == "auto":
@@ -4599,7 +4620,7 @@ class NiSpace:
         
         # save and return
         if store:    
-            perm = "".join(what).replace("maps", "".join(maps_which)+"maps")
+            perm = "".join(what).replace("maps", "".join(maps_which or [])+"maps")
             # maps null method as key field, so results of several null methods coexist
             null_label = None
             if "maps" in what:
@@ -4662,7 +4683,7 @@ class NiSpace:
 
     def _permute_pasta(self, method, X_reduction, Y_transform, rank, zy_matched, regress_z,
                        X_obs, Y_obs, maps_which, pasta_kwargs, dist_mat, dist_mat_kwargs, p_tails,
-                       pooled_p, n_perm_given, memmap_path, seed, n_proc, store, force_dict):
+                       seed, n_proc, store, force_dict):
         """permute(what="maps", maps_method="pasta"): PaSTA p-values (stats.pasta.pasta_p)
         stored under the maps-permutation key with null field "pasta". No null distribution
         is created."""
@@ -4673,23 +4694,8 @@ class NiSpace:
                 f"maps_method='pasta' cannot test colocalizations with Z regressed out "
                 f"(regress_z='{regress_z}'). Use null maps for (semi-)partial correlations.",
                 ValueError)
-        ignored = [name for name, given in (
-            ("n_perm", n_perm_given),
-            ("pooled_p", pooled_p not in ("auto", None, False)),
-            ("memmap_path", memmap_path is not None),
-        ) if given]
-        if ignored:
-            lgr.info(f"PaSTA uses no permutations; ignoring {', '.join(ignored)}.")
-        _pool_hint = ("To test the mean colocalization across Y maps, test the mean Y map "
-                      "instead: NiSpace(..., standardize='xyz') (Y z-scored per map), then "
-                      "transform_y('mean(y)'), colocalize('pearson') and permute('maps', "
-                      "maps_method='pasta'). The stored colocalization is then the "
-                      "correlation with the mean map.")
-        if pooled_p not in ("auto", None, False):
-            lgr.warning(f"PaSTA gives one p-value per Y × X pair; pooled_p is not applied. "
-                        f"{_pool_hint}")
-        elif len(Y_obs) > 1:
-            lgr.info(f"PaSTA: one p-value per Y × X pair. {_pool_hint}")
+        if len(Y_obs) > 1:
+            lgr.info(f"PaSTA: one p-value per Y × X pair. {_PASTA_POOL_HINT}")
 
         pasta_kwargs = dict(pasta_kwargs)
         k = pasta_kwargs.pop("k", 1.0)
@@ -4820,6 +4826,7 @@ class NiSpace:
 
     # CORRECT ======================================================================================
 
+    @_restore_log_level
     def correct_p(self, mc_method="fdr_bh",
                   mc_alpha=0.05, mc_dimension="array", coloc_method=None, store=True, verbose=None):
         """
@@ -4933,6 +4940,8 @@ class NiSpace:
             meaningful when the Y rows are related entities examined together
             (e.g. several disorders' effect-size maps); use ``mc_dimension="y"``
             for independent per-Y-row correction (e.g. individual-subject maps).
+            Combinations that are not supported, and unknown values, raise
+            ``ValueError``.
         coloc_method : str, optional
             Restrict correction to p-values from one colocalization method
             (useful when several methods' results are stored at once). Defaults
@@ -4968,8 +4977,15 @@ class NiSpace:
             how = "c"
         elif mc_dimension in ["y", "Y", "r", "row", "rows"]:
             how = "r"
-        else:
+        elif mc_dimension in ["array", "a", "all"]:
             how = "a"
+        else:
+            lgr.critical_raise(f"mc_dimension={mc_dimension!r} not defined! Choose 'array', "
+                               "'x' or 'y'.", ValueError)
+        if how == "c" and mc_method in {"meff_galwey", "meff_li_ji"}:
+            lgr.critical_raise(f"mc_dimension='x' (per X column) is not possible for "
+                               f"'{mc_method}': Meff is defined over the X maps. Use 'array' or "
+                               "'y'.", ValueError)
 
         # key suffix (strips _ and - so it's safe as a key fragment)
         mc_key = mc_method.replace("_", "").replace("-", "").lower()
@@ -5006,9 +5022,6 @@ class NiSpace:
 
                 # ── Meff + Sidak ──────────────────────────────────────────────
                 if mc_method in {"meff_galwey", "meff_li_ji"}:
-                    if how == "c":
-                        lgr.warning("mc_dimension='x'/'c' is not meaningful for 'meff' "
-                                    "(Meff is defined over X maps). Ignoring.")
                     meff_variant = "galwey" if mc_method == "meff_galwey" else "li_ji"
                     with _quiet():
                         X_data = np.array(self.get_x(X_reduction=xdimred), dtype=float)
@@ -5203,6 +5216,7 @@ class NiSpace:
 
     # ----------------------------------------------------------------------------------------------
 
+    @_restore_log_level
     def normalize_colocalizations(self, coloc_method=None, z_method="robust", store=True,
                                   verbose=None):
         """
@@ -5745,8 +5759,8 @@ class NiSpace:
             color_by = "compartment" if getattr(self._parc, "_is_combined", False) else None
         if color_by == "compartment":
             if not getattr(self._parc, "_is_combined", False):
-                lgr.warning("color_by='compartment' needs a combined cortex+subcortex "
-                            "parcellation; ignoring.")
+                lgr.critical_raise("color_by='compartment' needs a combined cortex + subcortex "
+                                   "parcellation.", ValueError)
             else:
                 sc_labels = {str(self._parc._labels[i]) for i in self._parc.get_sc_idc()}
                 groups = np.array(["Subcortex" if str(c) in sc_labels else "Cortex"
@@ -5853,6 +5867,7 @@ class NiSpace:
             plt.show()
         return fig_axes
 
+    @_restore_log_level
     def plot(self, kind="auto",
              method=None, stats=None,
              X_reduction=None, Y_transform=None,
@@ -6418,9 +6433,8 @@ class NiSpace:
             _valid_sort_by = {"coloc", "z", "p", "abs_coloc", "abs_z"}
             _sort_order = None
             if sort_by is not None and sort_by not in _valid_sort_by:
-                lgr.warning(f"sort_by='{sort_by}' is not a valid option "
-                            f"({', '.join(sorted(_valid_sort_by))}). Ignoring.")
-                sort_by = None
+                lgr.critical_raise(f"sort_by='{sort_by}' not defined! Choose from: "
+                                   f"{', '.join(sorted(_valid_sort_by))}.", ValueError)
             if sort_by is not None and colocalizations_dict[stat].shape[1] > 1:
                 try:
                     if sort_by in ("coloc", "abs_coloc"):
@@ -6524,6 +6538,7 @@ class NiSpace:
 
     # PLOT BRAIN ===================================================================================
 
+    @_restore_log_level
     def plot_brain(self,
                    data="Y",
                    maps=None,
@@ -7345,20 +7360,6 @@ class NiSpace:
             # load
             nispace_object = from_pickle(filepath, use_dill=True)
             lgr.debug(f"Loaded NiSpace object from {filepath}.")
-
-            # migrate legacy null map storage (pre-NullMaps refactor)
-            _mn = nispace_object._nulls.get("maps_null")
-            if isinstance(_mn, dict):
-                lgr.info("Migrating legacy null maps dict to NullMaps.")
-                method = nispace_object._nulls.pop("maps_null_method", None)
-                nispace_object._nulls["maps_null"] = NullMaps.from_dict(_mn, null_method=method)
-            elif isinstance(_mn, NullMaps) and _mn.null_method is None:
-                # intermediate pickle: NullMaps present but null_method not yet an attribute
-                nispace_object._nulls["maps_null"].null_method = \
-                    nispace_object._nulls.pop("maps_null_method", None)
-            # clean up keys superseded by NullMaps attributes
-            nispace_object._nulls.pop("maps_null_which", None)  # now NullMaps.null_which
-            nispace_object._nulls.pop("maps_spin", None)        # now _parc_spin_mat
 
             # pickles from development versions before 0.1.0 lack the stored colocalization
             # settings (and use older result keys): no migration, clear error instead

@@ -13,7 +13,7 @@ from neuromaps import images
 
 import logging
 lgr = logging.getLogger(__name__)
-from .utils.utils import set_log, _align_parcel_columns
+from .utils.utils import set_log, _restore_log_level, _align_parcel_columns
 from .parcellate import Parcellater
 from .core.constants import _SPACE_DEFAULT_VOL
 
@@ -34,6 +34,7 @@ def _unspecified_parc_space(source, data_space):
     return specific or _SPACE_DEFAULT_VOL
 
 
+@_restore_log_level
 def parcellate_data(data,
                     data_labels=None,
                     data_space=None,

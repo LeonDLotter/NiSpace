@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import re
 import copy
+import functools
 import logging
 from contextlib import contextmanager
 from colorlog import ColoredFormatter
@@ -255,6 +256,22 @@ def set_log(lgr, verbose=True):
     else:
         root.setLevel(verbose)
         return root.level <= logging.INFO
+
+
+def _restore_log_level(fun):
+    """Decorator for functions that set the log level from their `verbose` argument
+    (:func:`set_log`): the "nispace" root logger's level is restored when the call returns,
+    so `verbose` applies to that call only (it used to stay set, e.g. ``verbose=False``
+    silenced every later call that does not set the level itself)."""
+    @functools.wraps(fun)
+    def wrapper(*args, **kwargs):
+        root = logging.getLogger("nispace")
+        old = root.level
+        try:
+            return fun(*args, **kwargs)
+        finally:
+            root.setLevel(old)
+    return wrapper
 
 
 @contextmanager

@@ -238,3 +238,42 @@ def test_mirror_gifti_gifti_input_returns_valid_giftis():
         assert all(isinstance(o, nib.GiftiImage) for o in out)
         for o, e in zip(out, exp):
             np.testing.assert_allclose(o.agg_data(), e)
+
+
+# --- log level: verbose applies to one call ----------------------------------------------------
+
+def test_verbose_false_does_not_change_later_log_level():
+    """verbose=False used to leave the 'nispace' logger at WARNING for every later call
+    that does not set the level itself."""
+    import logging
+    from nispace.nulls import generate_null_maps
+    root = logging.getLogger("nispace")
+    old = root.level
+    try:
+        root.setLevel(logging.INFO)
+        generate_null_maps("random", np.arange(20.0).reshape(2, 10), parcellation=None,
+                           n_nulls=3, seed=1, verbose=False)
+        assert root.level == logging.INFO
+    finally:
+        root.setLevel(old)
+
+
+def test_functions_setting_the_log_level_restore_it():
+    """Every function that sets the level from `verbose` (set_log) restores it on return."""
+    import ast
+    from pathlib import Path
+    import nispace
+    missing = []
+    for f in Path(nispace.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            if not isinstance(node, ast.FunctionDef) or node.name == "_verbose_scope":
+                continue
+            nested = {id(n) for sub in ast.walk(node) if sub is not node
+                      and isinstance(sub, ast.FunctionDef) for n in ast.walk(sub)}
+            calls = any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "set_log"
+                        and id(n) not in nested for n in ast.walk(node))
+            decorated = any(getattr(d, "id", None) == "_restore_log_level"
+                            for d in node.decorator_list)
+            if calls and not decorated:
+                missing.append(f"{f.name}:{node.name}")
+    assert not missing, missing

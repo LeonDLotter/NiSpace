@@ -15,7 +15,7 @@ import numpy as np
 import nibabel as nib
 
 from .io import read_json
-from .utils.utils import set_log
+from .utils.utils import set_log, _restore_log_level
 from .utils.utils_datasets import get_file
 from .utils.utils_transforms import (adap_bary_area_weights, resample_popular, sample_field,
                                      volume_sampling_matrix)
@@ -336,6 +336,7 @@ def mni_to_mni(img, mni_from, mni_to, order=3, res=None,
     ).fit().transform(img)
 
 
+@_restore_log_level
 def compute_transform_displacement(mni_from, mni_to,
                                    hash_check=True,
                                    verbose=True):
@@ -680,6 +681,7 @@ class SpaceTransformer:
     >>> surf_maps = st.transform(["map1.nii.gz", "map2.nii.gz"])  # list of (L, R) GIFTI tuples
     """
 
+    @_restore_log_level
     def __init__(self, space_from, space_to, den_from=None, den_to=None, res=None, hemi=None,
                  method=None, hash_check=True, verbose=True):
         self.verbose = set_log(lgr, verbose)

@@ -7,7 +7,7 @@ import re
 lgr = logging.getLogger(__name__)
 from ..nulls import generate_null_maps, _SPIN_METHODS, _parse_null_method
 from ..stats.misc import null_to_p, zscore_df
-from ..utils.utils import set_log
+from ..utils.utils import set_log, _restore_log_level
 from .colocalize import _get_coloc_stats
 from .constants import _P_TAILS
 from .nullmaps import NullMaps
@@ -275,16 +275,11 @@ def _get_null_maps(data_obs, nispace_nulls, null_maps=None, use_existing=True, s
                     if spin_mat is None and surf_spin_mat is not None:
                         spin_mat = surf_spin_mat
                 else:
-                    lgr.warning(
-                        f"Spin method '{_cx_method}' requested but no surface data found for "
-                        f"parcellation '{parc._name}'. Falling back to 'moran'."
-                    )
-                    # fall back: for split method replace cx; for single replace whole
-                    if _sc_method is not None:
-                        null_method = ("moran", _sc_method)
-                    else:
-                        null_method = "moran"
-                    _cx_method = "moran"
+                    lgr.critical_raise(
+                        f"Spin method '{_cx_method}' needs a cortical surface, but parcellation "
+                        f"'{parc._name}' has no surface data (e.g. a volumetric or bilaterally "
+                        "relabeled parcellation). Use a distance-based method, e.g. "
+                        "maps_method='moran'.", ValueError)
 
         # null data for all maps
         null_maps, result_mat = generate_null_maps(
@@ -450,6 +445,7 @@ def _report_p_floor(stat, at_floor, k_floor, n_perm, alpha=0.05):
         lgr.info(msg)
 
 
+@_restore_log_level
 def _get_exact_p_values(method, colocs_obs, colocs_null,
                         xsea_aggr=None, p_tails=None, 
                         verbose=True, dtype=np.float32):
@@ -606,22 +602,21 @@ _PERMUTE_MODE_SPECS = {
 def _resolve_permute_mode_settings(what, pooled_p_requested):
     """
     Resolve pooled_p for what="groups" against the fixed research question it
-    answers (group-level difference -- always pooled). Returns (pooled_p_resolved,
-    warning_or_None). Returns (pooled_p_requested, None) unchanged if "groups" is
-    not active (e.g. "maps"/"sets"/"pairs", where pooled_p remains a free,
-    meaningful choice).
+    answers (group-level difference -- always pooled). Returns the resolved pooled_p;
+    `pooled_p_requested` unchanged if "groups" is not active (e.g. "maps"/"sets"/"pairs",
+    where pooled_p remains a free, meaningful choice). Raises ValueError for any other
+    explicit value with "groups".
     """
     if "groups" in what:
         forced = _PERMUTE_MODE_SPECS["groups"]["pooled_p_forced"]
-        if pooled_p_requested not in ("auto", forced):
-            warning = (
-                f"pooled_p={pooled_p_requested!r} is not valid for what='groups' "
-                f"(always pooled -- an aggregate question). Falling back to "
-                f"pooled_p={forced!r}."
-            )
-            return forced, warning
-        return forced, None
-    return pooled_p_requested, None
+        if pooled_p_requested not in ("auto", True, forced):
+            lgr.critical_raise(
+                f"pooled_p={pooled_p_requested!r} is not possible with group-label permutation "
+                f"(what='groups'): it tests the group difference across all Y maps, so p "
+                f"values are always pooled (pooled_p={forced!r}). Leave pooled_p at 'auto'.",
+                ValueError)
+        return forced
+    return pooled_p_requested
 
 
 # ── permutation combination validity ──────────────────────────────────────────────
@@ -634,48 +629,36 @@ _PERMUTE_ALLOWED_COMBOS = {
     frozenset({"maps", "sets"}):   {"perm_info": "X sets and Y maps", "maps_which": ["Y"]},
     frozenset({"groups", "sets"}): {"perm_info": "X sets and Y groups"},
 }
-# known 3-way overflow combinations that fall back to a 2-way combo, with a warning,
-# rather than being rejected outright
-_PERMUTE_COMBO_FALLBACKS = {
-    frozenset({"groups", "maps", "sets"}): frozenset({"groups", "sets"}),
-}
-
 def _resolve_permute_combo(what, maps_which):
     """
-    Validate and resolve a `what` combination against _PERMUTE_ALLOWED_COMBOS,
-    applying _PERMUTE_COMBO_FALLBACKS (with a warning) for the known 3-way overflow
-    cases, and forcing maps_which where a combo requires it (with a warning if the
-    caller asked for something else).
+    Validate and resolve a `what` combination against _PERMUTE_ALLOWED_COMBOS, and
+    resolve maps_which (None: the combination's fixed side, else "X").
 
-    Returns (what, perm_info, maps_which, warnings), where `warnings` is a list of
-    zero or more message strings the caller should log via lgr.warning().
-    Raises ValueError (listing the valid combinations) if `what` matches neither an
-    allowed combo nor a fallback.
+    Returns (what, perm_info, maps_which); maps_which is None without "maps".
+    Raises ValueError (listing the valid combinations) if `what` is not an allowed combo,
+    or if an explicit `maps_which` conflicts with the side the combination fixes, and
+    TypeError if `maps_which` is given without "maps".
     """
-    warnings = []
     key = frozenset(what)
     if key not in _PERMUTE_ALLOWED_COMBOS:
-        if key in _PERMUTE_COMBO_FALLBACKS:
-            fallback = _PERMUTE_COMBO_FALLBACKS[key]
-            warnings.append(
-                f"Cannot perform simultaneous permutation of {sorted(key)}. "
-                f"Will run permutation of {sorted(fallback)} instead."
-            )
-            what, key = sorted(fallback), fallback
-        else:
-            valid = [sorted(k) for k in _PERMUTE_ALLOWED_COMBOS]
-            raise ValueError(f"'what' = {sorted(key)} not defined! Valid combinations: {valid}")
+        valid = [sorted(k) for k in _PERMUTE_ALLOWED_COMBOS]
+        raise ValueError(f"'what' = {sorted(key)} not defined! Valid combinations: {valid}")
 
     spec = _PERMUTE_ALLOWED_COMBOS[key]
-    if "maps_which" in spec:
+    if "maps" not in key:
+        if maps_which is not None:
+            raise TypeError(f"'maps_which' only applies to map permutation (what='maps'), "
+                            f"not to what={sorted(key)}.")
+    elif "maps_which" in spec:
         forced = spec["maps_which"]
-        if maps_which != forced:
+        if maps_which is not None and maps_which != forced:
             other = sorted(key - {"maps"})[0]
-            warnings.append(
-                f"'maps_which'={maps_which} not allowed in combination with {other} "
-                f"permutation. Setting 'maps_which'={forced}."
-            )
+            raise ValueError(
+                f"maps_which={maps_which} is not possible in combination with {other} "
+                f"permutation: it permutes the {forced[0]} maps. Leave maps_which unset.")
         maps_which = forced
+    elif maps_which is None:
+        maps_which = ["X"]
 
     perm_info = spec.get("perm_info") or f"{'&'.join(maps_which)} maps"
-    return what, perm_info, maps_which, warnings
+    return what, perm_info, maps_which

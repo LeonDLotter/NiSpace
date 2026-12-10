@@ -838,22 +838,18 @@ def test_pooled_forced_for_groups_null_by_default(rng):
         assert list(out["p"][x_lab].index) == ["mean"]
 
 
-def test_pooled_forced_for_groups_null_overrides_explicit_false(rng):
-    """An explicit pooled=False (or any non-forced value) must NOT be honored for a
-    groups null -- it's not a free choice, exactly like passing an incompatible
-    pooled_p straight to permute(what="groups") isn't."""
+def test_pooled_explicit_false_with_groups_null_raises(rng):
+    """pooled is not a free choice for a groups null (as pooled_p in permute(what="groups")):
+    an explicit pooled=False used to be overridden with a warning."""
     n_parcels, n_per_group = 30, 8
     dist_mat = _index_dist_mat(n_parcels)
     nsp = _make_groups_nsp(rng, n_parcels=n_parcels, n_per_group=n_per_group)
     nsp.colocalize(method="pearson", verbose=False)
     nsp.permute(what="groups", n_perm=50, seed=0, verbose=False)
 
-    out = diagnostics.local_colocalization(nsp, k=8, dist_mat=dist_mat, pooled=False,
-                                           verbose=False)
-    assert out["pooled"] == "mean"
-    for x_lab in out["stat"]:
-        assert out["stat"][x_lab].shape == (n_per_group, n_parcels)  # never pooled
-        assert out["p"][x_lab].shape == (1, n_parcels)
+    with pytest.raises(ValueError, match="group-label permutation"):
+        diagnostics.local_colocalization(nsp, k=8, dist_mat=dist_mat, pooled=False,
+                                         verbose=False)
 
 
 def _make_multi_y_nsp(rng, n_parcels=30, n_x=1, n_y=10):

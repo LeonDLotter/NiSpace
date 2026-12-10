@@ -49,7 +49,7 @@ from .stats.coloc import rank2d
 from .stats.effectsize import rzscore_nan, zscore_nan
 from .stats.misc import (maxT_correction, step_maxT_correction, mc_correction, rho_to_z,
                          z_to_rho, zscore_df, null_to_p, _counts_to_p, pca)
-from .utils.utils import set_log, _quiet, print_arg_pairs
+from .utils.utils import set_log, _restore_log_level, _quiet, print_arg_pairs
 
 
 @contextmanager
@@ -161,6 +161,7 @@ def _resolve_coloc_data(nsp, method, X, Y, Z, X_reduction, Y_transform, xsea,
     return X, Y, X_arr, Y_arr, X_weights, coloc_kwargs
 
 
+@_restore_log_level
 def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
                        X_reduction=None, Y_transform=None, xsea=None,
                        regress_z=True, zy_matched=False,
@@ -324,6 +325,7 @@ def regional_influence(nsp, method=None, stat=None, engine="auto", signed=False,
     return _infl
 
 
+@_restore_log_level
 def regional_contribution(nsp, method=None, X_reduction=None, Y_transform=None, xsea=None,
                           regress_z=True, zy_matched=False,
                           X=None, Y=None, Z=None, quadrant=False, pooled=None,
@@ -780,6 +782,7 @@ def _local_to_result_dict(arr, x_labels, y_labels, columns, dtype, is_joint):
     return out
 
 
+@_restore_log_level
 def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
                          method=None, X_reduction=None, Y_transform=None, xsea=None,
                          X=None, Y=None, Z=None,
@@ -889,9 +892,8 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
         aggregate question; per-row nulls under it are either degenerate for dependent-groups
         transforms, or meaningless for independent-groups multi-row ones -- same rationale
         ``permute()`` itself already enforces). Passing an incompatible ``pooled``
-        here with an auto-detected/explicit ``groups`` null logs a warning and is
-        overridden, exactly like passing an incompatible ``pooled_p`` to ``permute()``
-        would be. For ``permute(what="maps")`` nulls, ``pooled`` remains a free,
+        here with an auto-detected/explicit ``groups`` null raises ``ValueError``,
+        as an incompatible ``pooled_p`` in ``permute()`` does. For ``permute(what="maps")`` nulls, ``pooled`` remains a free,
         meaningful choice.
 
         When active, ``"p"``/``"p_corr"`` (only) collapse from ``n_Y`` rows to a
@@ -1137,9 +1139,7 @@ def local_colocalization(nsp, k=None, radius=None, fwhm_mm=None, dist_mat=None,
         # exactly like passing an incompatible pooled_p straight to permute() would be)
         if pooled is None:
             pooled = nsp._last_settings.get("pooled_p", False)
-        pooled, mode_warning = _resolve_permute_mode_settings([perm_mode], pooled)
-        if mode_warning:
-            lgr.warning(mode_warning)
+        pooled = _resolve_permute_mode_settings([perm_mode], pooled)
         if pooled and pooled not in ("mean", "median"):
             pooled = "mean"
         n_y_rows = Y.shape[0]
@@ -1356,6 +1356,7 @@ def _compare_sets_pair_null(bg, w_a, w_b, n_shared, n_perm, ref_unit, seed):
     return r, r_resid
 
 
+@_restore_log_level
 def compare_sets(X, background, pairs=None, null="overlap", n_perm=1000,
                  weighted=None, standardize=None, rank=False, remove_background_mean=True,
                  p_tails="upper", mc_method="fdr_bh", z_method="robust", return_nulls=False,
@@ -1905,6 +1906,7 @@ def _pair_metrics(a):
         return np.argmax(a2, axis=-1), a2.max(axis=-1) / tot, tot ** 2 / (a2 ** 2).sum(axis=-1)
 
 
+@_restore_log_level
 def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=None,
                 pooled=None, null_check=True, n_mem=15, delta_threshold=0.2,
                 loading_threshold=0.3, mem_share_threshold=0.75, space=None,
@@ -1958,7 +1960,8 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
     pooled : {False, "mean", "median"}, optional
         For several Y rows (e.g. subject-level transforms): add a row pooled across Y on the
         Fisher-z scale, and flag that row (single-subject correlations are noisy). Default: as
-        the last ``permute()`` (forced to "mean" for group permutation), else False.
+        the last ``permute()``, else False. After group permutation always "mean" (another
+        value raises ``ValueError``).
     null_check : bool, default True
         Run the null-degeneracy check (needs a parcellation and a Moran null: the stored maps
         null if ``permute("maps")`` ran, else the parcellation's default null). Skipped after
@@ -2059,9 +2062,7 @@ def shared_axes(nsp, axes="default", method=None, X_reduction=None, Y_transform=
     if pooled is None:
         pooled = nsp._last_settings.get("pooled_p", False)
     if perm_mode:
-        pooled, mode_warning = _resolve_permute_mode_settings([perm_mode], pooled)
-        if mode_warning:
-            lgr.warning(mode_warning)
+        pooled = _resolve_permute_mode_settings([perm_mode], pooled)
     if pooled and pooled not in ("mean", "median"):
         pooled = "mean"
     if n_y <= 1:

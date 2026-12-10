@@ -167,3 +167,11 @@ def test_tuple_kind_error_names_level(x, fake_parcellation):
         brainplot(x.iloc[[0]], parcellation=fake_parcellation, kind=("glass", "slice"))
     with pytest.raises(ValueError, match="need level='wholebrain'"):
         brainplot(x.iloc[[0]], parcellation=fake_parcellation, kind="surface+glass")
+
+
+@pytest.mark.parametrize("loader, mesh", [("_load_fslr_assets", "pial"),
+                                          ("_load_fsaverage_assets", "veryinflated")])
+def test_unavailable_surf_mesh_raises(loader, mesh):
+    """Used to warn and draw on another mesh (checked before any template is fetched)."""
+    with pytest.raises(ValueError, match=f"surf_mesh='{mesh}' not available"):
+        getattr(nispace.plotting, loader)(mesh)

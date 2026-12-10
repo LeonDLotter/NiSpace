@@ -192,15 +192,11 @@ def test_colocalize_xsea_none_autoselects_mean_when_no_weight(nsp_xsea_unweighte
     assert not any("does not use it" in r.message for r in caplog.records)
 
 
-def test_colocalize_xsea_explicit_weighted_without_weight_still_warns_and_strips(
-    nsp_xsea_unweighted, caplog
-):
-    nsp = nsp_xsea_unweighted
-    with caplog.at_level("WARNING"):
-        nsp.colocalize(method="pearson", xsea=True, xsea_aggregation_method="weightedmean",
-                        r_to_z=False, verbose=False)
-    assert nsp._xsea_aggregation_method == "mean"
-    assert any("Weighted XSEA requires" in r.message for r in caplog.records)
+def test_colocalize_xsea_explicit_weighted_without_weight_raises(nsp_xsea_unweighted):
+    """Used to warn and aggregate unweighted."""
+    with pytest.raises(ValueError, match="'weight'"):
+        nsp_xsea_unweighted.colocalize(method="pearson", xsea=True,
+                                       xsea_aggregation_method="weightedmean", verbose=False)
 
 
 def test_colocalize_xsea_explicit_weighted_with_weight_present_no_warning(
@@ -212,7 +208,6 @@ def test_colocalize_xsea_explicit_weighted_with_weight_present_no_warning(
                         r_to_z=False, verbose=False)
     assert nsp._xsea_aggregation_method == "weightedmean"
     assert not any("does not use it" in r.message for r in caplog.records)
-    assert not any("Weighted XSEA requires" in r.message for r in caplog.records)
 
 
 # ── get_p_values()/get_normalized_colocalizations() before any permute() ────
@@ -1321,3 +1316,63 @@ def test_transform_y_small_reference_group_messages(n_ref, level, transform, nam
         nsp.transform_y(transform, groups=groups, verbose=True)
     msgs = [r for r in caplog.records if r.getMessage().startswith(f"{name}: reference group")]
     assert len(msgs) == 1 and msgs[0].levelno == level and f"n={n_ref}" in msgs[0].getMessage()
+
+
+# --- options that do not apply raise instead of being replaced or ignored ----------------------
+
+def test_permute_three_way_raises(nsp):
+    """Used to run ['groups', 'sets'] with a warning."""
+    with pytest.raises(ValueError, match="not defined"):
+        nsp.permute(["maps", "groups", "sets"], n_perm=10)
+
+
+def test_permute_groups_pooled_p_other_than_mean_raises(grouped_nispace):
+    """Used to warn and run with pooled_p='mean'."""
+    nsp, _ = grouped_nispace
+    with pytest.raises(ValueError, match="group-label permutation"):
+        nsp.permute(what="groups", pooled_p=False, n_perm=20, seed=1, verbose=False)
+    assert not nsp._p_colocs
+
+
+def test_permute_maps_which_without_maps_raises(grouped_nispace):
+    """Used to be ignored."""
+    nsp, _ = grouped_nispace
+    with pytest.raises(TypeError, match="maps_which"):
+        nsp.permute(what="groups", maps_which="Y", n_perm=20, seed=1, verbose=False)
+
+
+def test_permute_pairs_pooled_p_false_raises():
+    """Used to warn and pool with 'mean'."""
+    nsp = _make_matched_pairs_nsp(np.random.default_rng(3))
+    nsp.colocalize(method="pearson", verbose=False)
+    with pytest.raises(ValueError, match="what='pairs'"):
+        nsp.permute(what="pairs", pooled_p=False, n_perm=20, seed=1, verbose=False)
+
+
+def test_permute_spin_method_without_surface_raises(nsp):
+    """The fake parcellation is volumetric: a spin method used to fall back to 'moran'."""
+    with pytest.raises(ValueError, match="cortical surface"):
+        nsp.permute("maps", maps_method="cornblath", n_perm=10, seed=1)
+    assert not nsp._p_colocs
+
+
+def test_correct_p_invalid_mc_dimension_raises(permuted_maps_nispace):
+    """meff with per-column correction used to be ignored with a warning; unknown values
+    were treated as 'array'."""
+    with pytest.raises(ValueError, match="Meff"):
+        permuted_maps_nispace.correct_p("meff_galwey", mc_dimension="x", verbose=False)
+    with pytest.raises(ValueError, match="mc_dimension"):
+        permuted_maps_nispace.correct_p("fdr_bh", mc_dimension="rows_and_cols", verbose=False)
+
+
+def test_plot_invalid_sort_by_raises(nsp):
+    """Used to warn and plot unsorted."""
+    with pytest.raises(ValueError, match="sort_by"):
+        nsp.plot(kind="categorical", sort_by="size", verbose=False)
+
+
+def test_plot_color_by_compartment_needs_combined_parcellation(nsp):
+    """Used to warn and plot without colours."""
+    with pytest.raises(ValueError, match="combined"):
+        nsp.plot(kind="correlation", Y_maps="y0", plot_kwargs={"color_by": "compartment"},
+                 verbose=False)

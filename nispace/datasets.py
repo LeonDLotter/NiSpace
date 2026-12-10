@@ -12,7 +12,7 @@ lgr = logging.getLogger(__name__)
 from . import __version__, __commit__
 from .core.constants import _PARC_DEFAULT, _SPACE_DEFAULT_VOL, _SPACE_DEFAULT_SURF
 from .stats.misc import zscore_df
-from .utils.utils import _rm_ext, set_log
+from .utils.utils import _rm_ext, set_log, _restore_log_level
 from .utils.utils_datasets import get_file
 from .io import read_json, write_json
 
@@ -69,6 +69,7 @@ def _file_desc(fname, feature_position):
     
 # BRAIN TEMPLATES ==================================================================================
 
+@_restore_log_level
 def fetch_template(template: str = _SPACE_DEFAULT_VOL,
                    res: str = None,
                    desc: str = None,
@@ -335,6 +336,7 @@ def _check_parcellation(parcellation, force_list: bool = False, force_str: bool 
     return parc
                 
 
+@_restore_log_level
 def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
                        space: str = None,
                        hemi: Union[List[str], str] = ["L", "R"],
@@ -389,6 +391,9 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
     """
     verbose = set_log(lgr, verbose)
     from .core.parcellation import Parcellation
+    _hemi_list = list(hemi) if isinstance(hemi, (list, tuple, set)) else [hemi]
+    if not _hemi_list or any(h not in ("L", "R") for h in _hemi_list):
+        lgr.critical_raise(f"hemi must be 'L', 'R' or ['L', 'R'], got {hemi!r}.", ValueError)
 
     # check parcellation and return correct name or list of two names
     parc = _check_parcellation(parcellation)
@@ -406,18 +411,15 @@ def fetch_parcellation(parcellation: str = _PARC_DEFAULT,
     )
     if bilateral:
         parc_obj.make_bilateral()
-    # hemisphere selection: normalise hemi arg and call select_hemi if single hemi
-    _hemi_set = set([hemi] if isinstance(hemi, str) else list(hemi))
-    if not _hemi_set >= {"L", "R"}:
-        h = next(iter(_hemi_set), None)
-        if h in ("L", "R"):
-            parc_obj.select_hemi(h, verbose=verbose)
+    # hemisphere selection (no-op for both hemispheres; invalid values raise)
+    parc_obj.select_hemi(hemi, verbose=verbose)
     # activate the requested space if one was given
     if space is not None:
         parc_obj.set_active_space(space)
     return parc_obj
 
 
+@_restore_log_level
 def fetch_collection(collection: Union[str,Path, np.ndarray, pd.DataFrame, pd.Series, list],
                      dataset: str = None,
                      maps: list = None,
@@ -870,6 +872,7 @@ def _apply_collection_filter(#dataset: str,
     return collection_df, filtered_map_files
 
 
+@_restore_log_level
 def _load_parcellated_data(dataset: str,
                            nispace_data_dir: Union[str,Path],
                            parc: Union[str, List[str]],
@@ -1029,6 +1032,7 @@ def _print_references(dataset: str, meta: pd.DataFrame = None, collection_name: 
 # TODO: fetch_reference is ~280 lines and handles two distinct code paths (image-path fetching vs.
 # parcellated data loading). Consider splitting into fetch_reference_maps() and fetch_reference_tab()
 # with a shared dispatcher, or at minimum extracting the two branches into private helpers.
+@_restore_log_level
 def fetch_reference(dataset: str,
                     maps: Union[None, str, List[str], Dict[str, Union[str, list]]] = None,
                     space: str = None,
@@ -1462,6 +1466,7 @@ def fetch_reference(dataset: str,
     return data
 
 
+@_restore_log_level
 def fetch_axes(parcellation,
                axes: Union[str, List[str]] = "default",
                hemi: Union[str, List[str]] = None,
@@ -1561,6 +1566,7 @@ def fetch_axes(parcellation,
                       space=space)
 
 
+@_restore_log_level
 def fetch_map_info(dataset: str,
                    maps: Union[str, list] = None,
                    overwrite: bool = False,
@@ -1621,6 +1627,7 @@ def fetch_map_info(dataset: str,
 
 # EXAMPLE DATA =====================================================================================
  
+@_restore_log_level
 def fetch_example(example: str,
                   parcellation: str = None,
                   return_associated_data: bool = True,
@@ -1717,6 +1724,7 @@ def fetch_example(example: str,
         return example_data
 
 
+@_restore_log_level
 def fetch_plot(
     name: str,
     kind: str = None,

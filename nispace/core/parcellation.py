@@ -12,7 +12,7 @@ from ..nulls import (
     find_parcel_hemispheres, get_distance_matrix,
 )
 from ..io import load_distmat, load_spinmat, load_img, load_labels
-from ..utils.utils import set_log, relabel_nifti_parc, relabel_gifti_parc, hemi_from_labels
+from ..utils.utils import set_log, _restore_log_level, relabel_nifti_parc, relabel_gifti_parc, hemi_from_labels
 from .constants import (_NULL_DEFAULT_COMBINED, _NULL_DEFAULT_COMBINED_VOL, _NULL_DEFAULT_CX_SURF, _NULL_DEFAULT_CX_VOL,
                         _SPACE_DEFAULT_VOL)
 
@@ -264,6 +264,7 @@ class Parcellation:
     # ------------------------------------------------------------------
 
     @classmethod
+    @_restore_log_level
     def from_path(
         cls, source, space=None, labels=None, dist_mat=None, spin_mat=None,
         symmetric=False, hemi=None, name=None,
@@ -333,6 +334,7 @@ class Parcellation:
         return p
 
     @classmethod
+    @_restore_log_level
     def from_nispace_library(
         cls, name_or_list, lib_entry_or_list, data_dir,
         load_dist_mat=True, load_spin_mat=True,
@@ -502,6 +504,7 @@ class Parcellation:
         return p
 
     @classmethod
+    @_restore_log_level
     def _from_nispace_library_combined(
         cls, names, lib_entries, data_dir, load_dist_mat, load_spin_mat,
         gf_kw, verbose,
@@ -964,7 +967,8 @@ class Parcellation:
         - ``_labels`` contains N_bil hemisphere-prefix-stripped labels.
         - All images are relabeled (RH values → matching LH values).
         - Distance matrices are averaged across hemispheres.
-        - Spin matrices are cleared (null maps fall back to 'moran').
+        - Spin matrices are cleared (the default null method becomes 'moran'; spin
+          methods raise).
         - ``_bilateral`` is True.
 
         Requires a symmetric parcellation (``_symmetric=True``).
@@ -1059,7 +1063,8 @@ class Parcellation:
         if any(v is not None for v in self._spin_mats.values()):
             lgr.warning(
                 "make_bilateral(): spin matrices are incompatible with bilateral relabeling "
-                "and have been cleared. Null maps will fall back to 'moran'."
+                "and have been cleared. The default null method is now 'moran'; spin methods "
+                "raise."
             )
         for space in self._spin_mats:
             self._spin_mats[space] = None
@@ -1089,6 +1094,7 @@ class Parcellation:
     # Hemisphere selection
     # ------------------------------------------------------------------
 
+    @_restore_log_level
     def select_hemi(self, hemi, verbose=True):
         """Keep only parcels from one hemisphere.
 
@@ -1100,7 +1106,8 @@ class Parcellation:
         ----------
         hemi : str or list/tuple of str
             ``"L"``, ``"R"``, ``["L"]``, ``["R"]`` — or ``["L", "R"]`` / ``None``
-            (no-op, returns self unchanged).
+            (no-op, returns self unchanged). Other values, and a hemisphere without
+            parcels, raise ``ValueError``.
 
         Returns
         -------
@@ -1110,14 +1117,9 @@ class Parcellation:
         set_log(lgr, verbose)
         if hemi is None:
             return self
-        if isinstance(hemi, (list, tuple)):
-            hemi_list = [h for h in hemi if h in ("L", "R")]
-        else:
-            hemi_list = [hemi] if hemi in ("L", "R") else []
-
-        if len(hemi_list) == 0:
-            lgr.warning(f"select_hemi: unrecognised hemi value {hemi!r}. Skipping.")
-            return self
+        hemi_list = list(hemi) if isinstance(hemi, (list, tuple, set)) else [hemi]
+        if not hemi_list or any(h not in ("L", "R") for h in hemi_list):
+            lgr.critical_raise(f"hemi must be 'L', 'R' or ['L', 'R'], got {hemi!r}.", ValueError)
         if {"L", "R"}.issubset(set(hemi_list)):
             return self  # both hemispheres requested — no-op
 
@@ -1142,10 +1144,9 @@ class Parcellation:
             )
 
         if keep_idc is None or len(keep_idc) == 0:
-            lgr.warning(
-                f"select_hemi('{keep_hemi}'): no parcels found for that hemisphere. Skipping."
-            )
-            return self
+            lgr.critical_raise(
+                f"select_hemi('{keep_hemi}'): parcellation '{self._name}' has no parcels "
+                "assigned to that hemisphere.", ValueError)
 
         # 1-based parcel values that correspond to keep_idc in NIfTI images
         keep_vals_1based = (keep_idc + 1).astype(np.int32)

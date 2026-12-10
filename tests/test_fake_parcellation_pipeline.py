@@ -118,6 +118,27 @@ def test_select_hemi(fake_parcellation, grid, lab, hemi, offset):
     np.testing.assert_array_equal(kept, np.r_[0, offset + 1:offset + N_HEMI + 1])
 
 
+@pytest.mark.parametrize("hemi", ["X", ["L", "X"], []])
+def test_select_hemi_invalid_raises(fake_parcellation, hemi):
+    """Invalid values used to be skipped (whole parcellation returned) with a warning."""
+    with pytest.raises(ValueError, match="hemi must be"):
+        fake_parcellation.select_hemi(hemi, verbose=False)
+
+
+def test_select_hemi_without_parcels_raises(fake_parc_data):
+    """A hemisphere without parcels used to return the parcellation unchanged."""
+    parc = _fake_parc(fake_parc_data, [f"hemi-R_p{i}" for i in range(2 * N_HEMI)])
+    with pytest.raises(ValueError, match="no parcels"):
+        parc.select_hemi("L", verbose=False)
+
+
+def test_fetch_parcellation_invalid_hemi_raises():
+    """Checked before loading; an invalid hemi used to return the whole parcellation."""
+    from nispace.datasets import fetch_parcellation
+    with pytest.raises(ValueError, match="hemi must be"):
+        fetch_parcellation("Schaefer100", hemi="X", verbose=False)
+
+
 def _fake_parc(fake_parc_data, labels):
     img, _, grid = fake_parc_data
     return Parcellation.from_path(img, space="MNI152NLin6Asym", labels=labels,

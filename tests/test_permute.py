@@ -64,74 +64,55 @@ def test_get_correct_mc_method(alias, expected):
 # ── _resolve_permute_mode_settings ──────────────────────────────────────────
 
 def test_resolve_permute_mode_settings_maps_is_free_choice():
-    pooled, warning = _resolve_permute_mode_settings(["maps"], "median")
-    assert pooled == "median"
-    assert warning is None
+    assert _resolve_permute_mode_settings(["maps"], "median") == "median"
 
 
-@pytest.mark.parametrize("requested", ["auto", "mean"])
-def test_resolve_permute_mode_settings_groups_accepts_forced_value(requested):
-    pooled, warning = _resolve_permute_mode_settings(["groups"], requested)
-    assert pooled == "mean"
-    assert warning is None
+@pytest.mark.parametrize("what", [["groups"], ["groups", "sets"]])
+@pytest.mark.parametrize("requested", ["auto", True, "mean"])
+def test_resolve_permute_mode_settings_groups_pools(what, requested):
+    assert _resolve_permute_mode_settings(what, requested) == "mean"
 
 
-def test_resolve_permute_mode_settings_groups_overrides_mismatch_with_warning():
-    pooled, warning = _resolve_permute_mode_settings(["groups"], "median")
-    assert pooled == "mean"
-    assert warning is not None
-    assert "median" in warning and "mean" in warning
-
-
-def test_resolve_permute_mode_settings_groups_forced_in_combo():
-    pooled, warning = _resolve_permute_mode_settings(["groups", "sets"], "auto")
-    assert pooled == "mean"
-    assert warning is None
+@pytest.mark.parametrize("requested", ["median", False])
+def test_resolve_permute_mode_settings_groups_other_value_raises(requested):
+    """Used to log a warning and run with pooled_p='mean'."""
+    with pytest.raises(ValueError, match="group-label permutation"):
+        _resolve_permute_mode_settings(["groups"], requested)
 
 
 # ── _resolve_permute_combo ──────────────────────────────────────────────────
 
-def test_resolve_permute_combo_maps_only():
-    what, perm_info, maps_which, warnings = _resolve_permute_combo(["maps"], ["X"])
-    assert set(what) == {"maps"}
-    assert maps_which == ["X"]
-    assert perm_info == "X maps"
-    assert warnings == []
+@pytest.mark.parametrize("what, maps_which, expected", [
+    (["maps"], None, ["X"]),
+    (["maps"], ["X", "Y"], ["X", "Y"]),
+    (["groups", "maps"], None, ["X"]),
+    (["groups", "maps"], ["X"], ["X"]),
+    (["maps", "sets"], None, ["Y"]),
+    (["groups"], None, None),
+])
+def test_resolve_permute_combo_maps_which(what, maps_which, expected):
+    assert _resolve_permute_combo(what, maps_which)[2] == expected
 
 
-def test_resolve_permute_combo_groups_only_has_fixed_perm_info():
-    what, perm_info, maps_which, warnings = _resolve_permute_combo(["groups"], None)
-    assert set(what) == {"groups"}
-    assert perm_info == "Y groups"
-    assert maps_which is None
-    assert warnings == []
+def test_resolve_permute_combo_conflicting_maps_which_raises():
+    """Used to log a warning and permute the other side."""
+    with pytest.raises(ValueError, match="maps_which"):
+        _resolve_permute_combo(["groups", "maps"], ["Y"])
+    with pytest.raises(ValueError, match="maps_which"):
+        _resolve_permute_combo(["maps", "sets"], ["X"])
 
 
-def test_resolve_permute_combo_forces_maps_which_with_warning():
-    what, perm_info, maps_which, warnings = _resolve_permute_combo(["groups", "maps"], ["Y"])
-    assert maps_which == ["X"]  # forced regardless of what was requested
-    assert len(warnings) == 1
-    assert "maps_which" in warnings[0]
+def test_resolve_permute_combo_maps_which_without_maps_raises():
+    """Used to be ignored."""
+    with pytest.raises(TypeError, match="maps_which"):
+        _resolve_permute_combo(["groups"], ["X"])
 
 
-def test_resolve_permute_combo_forced_maps_which_no_warning_when_already_correct():
-    what, perm_info, maps_which, warnings = _resolve_permute_combo(["groups", "maps"], ["X"])
-    assert maps_which == ["X"]
-    assert warnings == []
-
-
-def test_resolve_permute_combo_three_way_falls_back_with_warning():
-    what, perm_info, maps_which, warnings = _resolve_permute_combo(
-        ["groups", "maps", "sets"], ["X"]
-    )
-    assert set(what) == {"groups", "sets"}
-    assert len(warnings) == 1
-    assert "groups" in warnings[0] and "sets" in warnings[0]
-
-
-def test_resolve_permute_combo_invalid_raises():
+@pytest.mark.parametrize("what", [["groups", "maps", "sets"], ["pairs", "maps"]])
+def test_resolve_permute_combo_undefined_raises(what):
+    """The three-way combination used to run ['groups', 'sets'] with a warning."""
     with pytest.raises(ValueError, match="not defined"):
-        _resolve_permute_combo(["pairs", "maps"], ["X"])
+        _resolve_permute_combo(what, None)
 
 
 # ── _get_null_maps: fresh generation (offline) ──────────────────────────────

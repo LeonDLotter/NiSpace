@@ -1,9 +1,7 @@
 """Sanity checks against real, previously-computed NiSpace pickles from the
-intro notebooks (docs/nb_introduction/*.pkl.blosc). These exercise code
-paths the synthetic suite structurally cannot: from_pickle()'s legacy-format
-migration logic (NullMaps backfill, storage-dict backfill for attrs added
-after these pickles were created), and real numerical output on real data/
-parcellations. See [[feedback_verify_against_real_data]].
+intro notebooks (docs/nb_introduction/*.pkl.blosc): loading (closure rebuild)
+and real numerical output on real data/parcellations, which the synthetic suite
+cannot cover.
 """
 
 from pathlib import Path
@@ -30,9 +28,7 @@ def test_load_intro02_with_nulls():
     assert coloc.shape[0] >= 1
     assert np.isfinite(coloc.to_numpy()).any()
 
-    # backfill attrs added after this pickle was created must be present
-    for attr in ["_coloc_kwargs_by_method"]:
-        assert hasattr(nsp, attr)
+    assert set(nsp._colocs_fun) == set(nsp._coloc_kwargs_by_method)
 
     # this pickle was saved with nulls -- p-values and maxT-style correction should work
     p = nsp.get_p_values(verbose=False)

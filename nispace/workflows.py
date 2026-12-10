@@ -9,7 +9,7 @@ import contextlib
 import contextvars
 import inspect
 from . import NiSpace
-from .utils.utils import set_log, _resolve_renamed, _check_kwargs
+from .utils.utils import set_log, _restore_log_level, _resolve_renamed, _check_kwargs
 from .core.constants import _PARC_DEFAULT
 from .core.colocalize import _check_coloc_method, _coloc_options
 from .datasets import fetch_reference, fetch_collection, reference_lib, _check_parcellation
@@ -124,6 +124,18 @@ def _base_unused(x, nispace_object):
     }
 
 
+def _check_object_inputs(workflow, nispace_object, **inputs):
+    """With a nispace_object, its data are used: data inputs given as well raise TypeError."""
+    if _STEPS_CHECKED.get() or nispace_object is None:
+        return
+    given = [k for k, v in inputs.items() if v is not None]
+    if given:
+        lgr.critical_raise(
+            f"{workflow}(): {', '.join(given)} would have no effect: the data of the given "
+            f"nispace_object are used. Pass either nispace_object or the data, e.g. "
+            f"{given[0]}=None.", TypeError)
+
+
 def _merge_reserved(base, extra):
     return {k: base.get(k, {}) | (extra or {}).get(k, {}) for k in set(base) | set(extra or {})}
 
@@ -162,9 +174,11 @@ def _check_group_steps(workflow, x, nispace_object, design, dependent, n_perm, p
             "transform_y_kwargs": {"transform": "comparison_method", "groups": "design",
                                    "subjects": "design"},
             "colocalize_kwargs": by_comparison,
+            # group-label permutation always pools across Y maps (pooled_p="mean")
             "permute_kwargs": by_comparison | {"groups_dependent": "dependent",
                                                "groups_paired": "dependent",
-                                               "memmap_path": "memmap_path"},
+                                               "memmap_path": "memmap_path",
+                                               "pooled_p": None},
             "plot_kwargs": by_comparison}, reserved),
         unused=_base_unused(x, nispace_object) | {
             "clean_y_kwargs": None if n_cols > (2 if dependent else 1)
@@ -220,7 +234,7 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
         nsp = nispace_object
         if isinstance(nispace_object, NiSpace):
             if nsp._check_fit():
-                lgr.info("Fitted NiSpace object provided, ignoring 'x', 'y', and 'z'.")
+                lgr.info("Fitted NiSpace object provided.")
                 status["init"] = True
                 status["fit"] = True
             else:
@@ -318,8 +332,9 @@ def _workflow_base(x, y, z, x_collection, #x_load_nulls,
     return status, nsp, null_maps
        
        
+@_restore_log_level
 def colocalization(y,
-                   x="PET",
+                   x=None,
                    z=None,
                    x_collection=None,
                    standardize="xz",
@@ -357,9 +372,10 @@ def colocalization(y,
     y : array-like or pandas DataFrame or list
         Input Y data to colocalize with X. Can be a numpy array, pandas DataFrame,
         (list of) path(s) to a file(s) or list of image objects.
-    x : str or array-like, default="PET"
+    x : str or array-like, default=None
         Input X data. Can be a string indicating a reference dataset ("PET", "mRNA", ...),
-        or input types as listed for y.
+        or input types as listed for y. ``None``: ``"PET"`` (unless ``nispace_object`` is
+        given).
     z : array-like or None, default=None
         Optional confound data to regress out. Can be "gm", or input types as listed for y.
     x_collection : str or None, default=None
@@ -433,7 +449,8 @@ def colocalization(y,
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
-        Optional pre-initialized NiSpace object to use.
+        A NiSpace object to use instead of ``x``, ``y``, ``z`` and ``x_collection``
+        (giving them as well raises ``TypeError``); fitted if it is not yet.
     fetch_x_kwargs : dict, optional
         Additional arguments for fetching X data.
     init_kwargs : dict, optional
@@ -462,6 +479,9 @@ def colocalization(y,
         The NiSpace object containing all results; access them with
         ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
+    _check_object_inputs("colocalization", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "PET"
     verbose = set_log(lgr, verbose)
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
@@ -570,10 +590,7 @@ def colocalization(y,
 
     ## ZSCORE (not for PaSTA, which has no null distribution)
     if normalize_colocalizations and n_perm and nsp._last_settings.get("maps_method") != "pasta":
-        try:
-            nsp.normalize_colocalizations()
-        except Exception as e:
-            lgr.warning(f"normalize_colocalizations() failed: {e}")
+        nsp.normalize_colocalizations()
 
     ## VIZ
     if plot:
@@ -588,8 +605,9 @@ def colocalization(y,
     return nsp
 
 
+@_restore_log_level
 def group_colocalization(y, design,
-                         x="PET",
+                         x=None,
                          z=None,
                          x_collection=None,
                          standardize="xz",
@@ -603,7 +621,6 @@ def group_colocalization(y, design,
                          comparison_method=None,
                          mc_method="fdr_bh",
                          normalize_colocalizations=True,
-                         pooled_p=False,
                          dependent=None,
                          plot_design_between=True,
                          plot=True,
@@ -637,7 +654,7 @@ def group_colocalization(y, design,
         summary maps). Passed straight through to ``NiSpace.fit``.
     design : list, array-like, or pandas DataFrame
         Group (and, if ``dependent=True``, subject) labels, one row per row of ``y``
-        (row count must match ``len(y)``, else raises ``ValueError``). Accepted forms:
+        (row count must match the number of Y maps, else raises ``ValueError``). Accepted forms:
 
         - 1-D list/array/Series: group labels (any two values, e.g. 0/1 or
           ``"HC"``/``"AN"``). Raises ``ValueError`` if ``dependent=True`` (a 1-D input
@@ -650,9 +667,10 @@ def group_colocalization(y, design,
         Any columns beyond the mandatory group(+subject) column(s) are treated as
         Y covariates and automatically regressed out via :meth:`NiSpace.clean_y`
         (see ``clean_y_kwargs`` below).
-    x : str or array-like, default="PET"
+    x : str or array-like, default=None
         Input X data. Can be a string indicating a reference dataset ("PET", "mRNA", ...),
-        or input types as listed for y.
+        or input types as listed for y. ``None``: ``"PET"`` (unless ``nispace_object`` is
+        given).
     z : array-like or None, default=None
         Optional confound data to regress out. Can be "gm", or input types as listed for y.
     x_collection : str or None, default=None
@@ -702,12 +720,6 @@ def group_colocalization(y, design,
         If a list, each method is applied and stored separately.
     normalize_colocalizations : bool, default=True
         Whether to call :meth:`NiSpace.normalize_colocalizations` after correction.
-        Failures are caught and logged as a warning rather than raised.
-    pooled_p : str or bool, default=False
-        Present for signature symmetry with :func:`colocalization`, but **not a free
-        choice here**: for group-label permutation (``what="groups"``),
-        :meth:`NiSpace.permute` always answers a group-level question and forces
-        ``pooled_p="mean"`` regardless of what is passed (with a warning on conflict).
     dependent : bool, default=False (``None``)
         Whether the groups are dependent, i.e. matched by subject (e.g. pre/post, or matched
         case-control pairs). Governs ``design`` parsing rules, the dynamic default of
@@ -737,7 +749,8 @@ def group_colocalization(y, design,
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
-        Optional pre-initialized NiSpace object to use.
+        A NiSpace object to use instead of ``x``, ``y``, ``z`` and ``x_collection``
+        (giving them as well raises ``TypeError``); fitted if it is not yet.
     fetch_x_kwargs : dict, optional
         Additional arguments for fetching X data.
     init_kwargs : dict, optional
@@ -774,6 +787,9 @@ def group_colocalization(y, design,
         The NiSpace object containing all results; access them with
         ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
+    _check_object_inputs("group_colocalization", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "PET"
     verbose = set_log(lgr, verbose)
     dependent = bool(_resolve_renamed(lgr, "paired", paired, "dependent", dependent,
                                       removed_in="0.2.0"))  # deprecated alias (#89)
@@ -871,9 +887,10 @@ def group_colocalization(y, design,
                            TypeError)
     # check dimensions
     lgr.info(f"Design matrix of shape {design.shape}. Assuming {design.shape[0]} subjects/maps.")
-    if design.shape[0] != len(y):
+    n_y = len(y) if y is not None else nsp._Y.shape[0]
+    if design.shape[0] != n_y:
         lgr.critical_raise(f"The number of rows in design matrix {design.shape[0]} must equal "
-                           f"the length of the y data {len(y)}!",
+                           f"the number of Y maps {n_y}!",
                            ValueError)
     
     ## CLEAN Y
@@ -934,7 +951,6 @@ def group_colocalization(y, design,
                 Y_transform=comparison_method,
                 groups_dependent=dependent,
                 groups_strategy="shuffle",
-                pooled_p=pooled_p,
                 n_perm=n_perm,
                 seed=seed,
                 n_proc=n_proc,
@@ -959,10 +975,7 @@ def group_colocalization(y, design,
 
     ## ZSCORE (not for PaSTA, which has no null distribution)
     if normalize_colocalizations and n_perm and nsp._last_settings.get("maps_method") != "pasta":
-        try:
-            nsp.normalize_colocalizations()
-        except Exception as e:
-            lgr.warning(f"normalize_colocalizations() failed: {e}")
+        nsp.normalize_colocalizations()
 
     ## VIZ
     if plot:
@@ -978,6 +991,7 @@ def group_colocalization(y, design,
     return nsp
 
 
+@_restore_log_level
 def paired_colocalization(y,
                           x,
                           z=None,
@@ -1072,7 +1086,8 @@ def paired_colocalization(y,
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None
-        Pre-fitted NiSpace object to reuse; skips init/fit when provided.
+        NiSpace object to use instead of ``x``, ``y`` and ``z`` (giving them as well raises
+        ``TypeError``); fitted if it is not yet.
     init_kwargs : dict, optional
         Extra keyword arguments for :class:`NiSpace` initialisation.
     fit_kwargs : dict, optional
@@ -1097,6 +1112,7 @@ def paired_colocalization(y,
         the within-pair vs. between-pair p-value (shape 1×1), and
         :meth:`~NiSpace.plot` to re-draw the visualization.
     """
+    _check_object_inputs("paired_colocalization", nispace_object, x=x, y=y, z=z)
     verbose = set_log(lgr, verbose)
     init_kwargs = {} if init_kwargs is None else dict(init_kwargs)
     fit_kwargs = {} if fit_kwargs is None else dict(fit_kwargs)
@@ -1174,6 +1190,7 @@ def paired_colocalization(y,
     return nsp
 
 
+@_restore_log_level
 def correlate_within_region(x,
                             y,
                             standardize=False,
@@ -1254,7 +1271,8 @@ def correlate_within_region(x,
     verbose : bool, default True
         Whether to print progress messages.
     nispace_object : NiSpace or None
-        Pre-fitted NiSpace object to reuse; skips init/fit when provided.
+        NiSpace object to use instead of the map data in ``x``/``y`` (map data given as
+        well raise ``TypeError``; a 1D covariate is used as usual); fitted if it is not yet.
     init_kwargs : dict, optional
         Extra keyword arguments for :class:`NiSpace` initialisation.
     fit_kwargs : dict, optional
@@ -1307,6 +1325,13 @@ def correlate_within_region(x,
         arr = np.asarray(v)
         return arr[:, 0] if arr.ndim == 2 else arr
 
+    if nispace_object is not None:
+        _maps_given = [k for k, v in (("x", x), ("y", y)) if v is not None and not _is_1d(v)]
+        if _maps_given:
+            lgr.critical_raise(
+                f"correlate_within_region(): map data in {', '.join(_maps_given)} would have no "
+                "effect: the maps of the given nispace_object are used. Pass either "
+                "nispace_object or the maps (1D covariates are fine).", TypeError)
     x_is_1d, y_is_1d = _is_1d(x), _is_1d(y)
     if x_is_1d and y_is_1d:
         lgr.critical_raise("At least one of 'x'/'y' must be full brain-map data "
@@ -1360,8 +1385,9 @@ def correlate_within_region(x,
     return nsp
 
 
+@_restore_log_level
 def xsea(y,
-         x="mRNA",
+         x=None,
          z=None,
          x_collection=None,
          x_background=None,
@@ -1418,10 +1444,10 @@ def xsea(y,
     y : array-like or pandas DataFrame or list
         Input Y data to test for set enrichment. Can be a numpy array, pandas
         DataFrame, (list of) path(s) to a file(s) or list of image objects.
-    x : str or array-like, default="mRNA"
+    x : str or array-like, default=None
         Input X data, expected to carry set membership (e.g. a "set"/gene-set
         MultiIndex level). Can be a string reference dataset name or input types
-        as listed for y.
+        as listed for y. ``None``: ``"mRNA"`` (unless ``nispace_object`` is given).
     z : array-like or None, default=None
         Optional confound data to regress out. Can be "gm", or input types as listed for y.
     x_collection : str or None, default=None
@@ -1431,9 +1457,9 @@ def xsea(y,
     x_background : array-like or None, default=None
         Pool of "background" X maps used as the null when ``permute_sets=True``
         (X-set-membership permutation). If ``None`` and ``x`` is a reference dataset
-        string, an attempt is made to auto-fetch the full reference collection as
-        the background (silently falls back to ``None`` with a warning on failure).
-        Ignored if ``permute_sets=False``.
+        string, the dataset's default collection is fetched as the background; otherwise
+        the unique maps of ``x`` are used (with a warning). Only with ``permute_sets=True``
+        (``TypeError`` otherwise).
     standardize : str, default="xz"
         Which data to standardize. Can contain "x", "y", and/or "z".
     space : str or None, default=None
@@ -1472,7 +1498,6 @@ def xsea(y,
         FWER and FDR control and is scale-invariant like minP.
     normalize_colocalizations : bool, default=True
         Whether to call :meth:`NiSpace.normalize_colocalizations` after correction.
-        Failures are caught and logged as a warning rather than raised.
     xsea_aggregation_method : str or None, default=None
         How to aggregate individual X maps within each set before colocalization.
         One of ``"mean"``, ``"median"``, ``"absmean"``, ``"absmedian"``,
@@ -1514,7 +1539,8 @@ def xsea(y,
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
-        Optional pre-initialized NiSpace object to use.
+        A NiSpace object to use instead of ``x``, ``y``, ``z`` and ``x_collection``
+        (giving them as well raises ``TypeError``); fitted if it is not yet.
     fetch_x_kwargs : dict, optional
         Additional arguments for fetching X data. Since 'x' resolves to a set-grouped
         collection here, defaults to ``set_size_range=(2, None)`` (pass a different value
@@ -1547,6 +1573,9 @@ def xsea(y,
         The NiSpace object containing all results; access them with
         ``nsp.get_colocalizations()``, ``nsp.get_p_values()`` etc.
     """
+    _check_object_inputs("xsea", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "mRNA"
     verbose = set_log(lgr, verbose)
     # kwarg dicts
     fetch_x_kwargs = {} if fetch_x_kwargs is None else dict(fetch_x_kwargs)
@@ -1571,17 +1600,13 @@ def xsea(y,
         init_kwargs.setdefault("binary_y", True)
 
     # GET THE BACKGROUND
-    if permute_sets:
-        if x_background is None and isinstance(x, str):
-            lgr.info("Trying to fetch background X dataset.")
-            if x.lower() in reference_lib:
-                try:
-                    x_background = fetch_reference(x.lower(), parcellation=parcellation,
-                                                   hemi=parcellation_hemi, print_references=False)
-                except:
-                    x_background = None
-        if x_background is None:
-            lgr.warning(f"Could not fetch background dataset for input x!")
+    if x_background is not None and not permute_sets:
+        lgr.critical_raise("x_background is only used with permute_sets=True.", TypeError)
+    if permute_sets and x_background is None and isinstance(x, str) \
+            and x.lower() in reference_lib:
+        lgr.info("Fetching the background X dataset.")
+        x_background = fetch_reference(x.lower(), parcellation=parcellation,
+                                       hemi=parcellation_hemi, print_references=False)
 
     with _steps_checked():
         return colocalization(
@@ -1615,18 +1640,16 @@ def xsea(y,
                 "xsea_aggregation_method": xsea_aggregation_method,
                 "xsea": True
             } | colocalize_kwargs,
-            permute_kwargs={
-                "what": "maps" if not permute_sets else "sets",
-                "maps_which": "Y",
-                "sets_X_background": x_background if permute_sets else None,
-            } | permute_kwargs,
+            permute_kwargs=({"what": "sets", "sets_X_background": x_background}
+                            if permute_sets else {"what": "maps", "maps_which": "Y"})
+                           | permute_kwargs,
             correct_p_kwargs=correct_p_kwargs,
             plot_kwargs=plot_kwargs,
         )
 
 
 def group_xsea(y, design,
-               x="mRNA",
+               x=None,
                z=None,
                x_collection=None,
                standardize="xz",
@@ -1641,7 +1664,6 @@ def group_xsea(y, design,
                mc_method="fdr_bh",
                normalize_colocalizations=True,
                xsea_aggregation_method=None,
-               pooled_p=False,
                dependent=None,
                plot_design_between=True,
                plot=True,
@@ -1684,10 +1706,10 @@ def group_xsea(y, design,
     design : list, array-like, or pandas DataFrame
         Group (and, if ``dependent=True``, subject) labels. See :func:`group_colocalization`
         for the full accepted forms and validation rules.
-    x : str or array-like, default="mRNA"
+    x : str or array-like, default=None
         Input X data, expected to carry set membership (e.g. a "set"/gene-set
         MultiIndex level). Can be a string reference dataset name or input types
-        as listed for y.
+        as listed for y. ``None``: ``"mRNA"`` (unless ``nispace_object`` is given).
     z : array-like or None, default=None
         Optional confound data to regress out. Can be "gm", or input types as listed for y.
     x_collection : str or None, default=None
@@ -1735,13 +1757,6 @@ def group_xsea(y, design,
         data has a ``"weight"`` MultiIndex level, otherwise ``"mean"``. This is the
         only parameter this function adds beyond :func:`group_colocalization`'s own
         signature, injected into ``colocalize_kwargs`` together with ``xsea=True``.
-    pooled_p : str or bool, default=False
-        Present for signature symmetry, but not a free choice: group-label
-        permutation always forces ``pooled_p="mean"``, same as
-        :func:`group_colocalization`. Unlike :func:`xsea`, this function does not
-        inject anything into ``permute_kwargs`` — XSEA-ness is inherited
-        automatically inside :meth:`NiSpace.permute` from ``colocalize_kwargs["xsea"]``,
-        since there is no maps/sets axis to choose for group-label permutation.
     dependent : bool, default=False (``None``)
         Whether the groups are dependent, i.e. matched by subject (e.g. pre/post).
     plot_design_between : bool, default=True
@@ -1762,7 +1777,8 @@ def group_xsea(y, design,
     verbose : bool, default=True
         Whether to print progress messages.
     nispace_object : NiSpace or None, default=None
-        Optional pre-initialized NiSpace object to use.
+        A NiSpace object to use instead of ``x``, ``y``, ``z`` and ``x_collection``
+        (giving them as well raises ``TypeError``); fitted if it is not yet.
     fetch_x_kwargs : dict, optional
         Additional arguments for fetching X data. Since 'x' resolves to a set-grouped
         collection here, defaults to ``set_size_range=(2, None)`` (pass a different value
@@ -1806,6 +1822,9 @@ def group_xsea(y, design,
     :meth:`NiSpace.transform_y` (always run internally) is incompatible with binary Y,
     and group-label permutation raises for ``binary_y=True``.
     """
+    _check_object_inputs("group_xsea", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "mRNA"
     _check_group_steps(
         "group_xsea", x, nispace_object, design,
         bool(dependent) if paired is None else bool(paired), n_perm, plot, colocalization_method,
@@ -1830,7 +1849,6 @@ def group_xsea(y, design,
             comparison_method=comparison_method,
             mc_method=mc_method,
             normalize_colocalizations=normalize_colocalizations,
-            pooled_p=pooled_p,
             dependent=dependent,
             paired=paired,
             plot_design_between=plot_design_between,
@@ -1855,7 +1873,7 @@ def group_xsea(y, design,
 
 
 def nimare_colocalization(y,
-                          x="PET",
+                          x=None,
                           z=None,
                           x_collection=None,
                           standardize="xz",
@@ -1910,8 +1928,8 @@ def nimare_colocalization(y,
     y : NIfTI image, array-like, or list
         ALE stat map (``result.get_map("stat")``) or binary cluster-coverage map
         (from :func:`~nispace.helpers.get_binary_cluster_map`).
-    x : str or array-like, default="PET"
-        Reference X maps. Same as :func:`colocalization`.
+    x : str or array-like, default=None
+        Reference X maps. Same as :func:`colocalization` (``None``: ``"PET"``).
     colocalization_method : str or list, default=None
         Colocalization method. When ``None``, defaults to ``"pearson"`` if
         ``binary_y=True`` (approximate point-biserial), otherwise ``"spearman"``.
@@ -1941,6 +1959,9 @@ def nimare_colocalization(y,
     -----
     All other parameters are identical to :func:`colocalization`.
     """
+    _check_object_inputs("nimare_colocalization", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "PET"
     if colocalization_method is None:
         colocalization_method = "pearson" if binary_y else "spearman"
     _nulls_reserved = {"permute_kwargs": {"maps_nulls": "nimare_nulls"}} \
@@ -2001,7 +2022,7 @@ def nimare_colocalization(y,
 
 
 def nimare_xsea(y,
-                x="mRNA",
+                x=None,
                 z=None,
                 x_collection=None,
                 x_background=None,
@@ -2050,8 +2071,8 @@ def nimare_xsea(y,
     ----------
     y : NIfTI image, array-like, or list
         ALE stat map or binary cluster-coverage map.
-    x : str or array-like, default="mRNA"
-        Reference X maps (gene-set collections for XSEA).
+    x : str or array-like, default=None
+        Reference X maps (gene-set collections for XSEA). ``None``: ``"mRNA"``.
     binary_y : bool, default=False
         Set ``True`` for binary or fractional cluster-coverage Y maps.
     nimare_nulls : dict or None, default=None
@@ -2082,6 +2103,9 @@ def nimare_xsea(y,
     (the parcellation's default) instead of NiMARE coordinate-sampling nulls, which is
     functionally equivalent to a plain :func:`xsea` call.
     """
+    _check_object_inputs("nimare_xsea", nispace_object, x=x, y=y, z=z, x_collection=x_collection)
+    if x is None and nispace_object is None:
+        x = "mRNA"
     if colocalization_method is None:
         colocalization_method = "pearson" if binary_y else ("pcr" if permute_sets else "spearman")
     _nulls_reserved = {"permute_kwargs": {"maps_nulls": "nimare_nulls"}} \

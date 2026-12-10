@@ -29,7 +29,7 @@ except ImportError:
 
 import logging
 lgr = logging.getLogger(__name__)
-from .utils.utils import set_log, _check_kwargs, _align_parcel_columns
+from .utils.utils import set_log, _restore_log_level, _check_kwargs, _align_parcel_columns
 from .core.nullmaps import NullMaps
 
 def _dist_mat_from_coords(coords, dtype=np.float32):
@@ -1356,6 +1356,7 @@ def apply_spins(data_1d, spins_lh, spins_rh, idc_lh, idc_rh, n_perm=None):
     return null_data
 
 
+@_restore_log_level
 def get_distance_matrix(parc, parc_space, parc_hemi=["L", "R"],
                         parc_resample=2, centroids=False, surf_euclidean=False,
                         n_proc=1, verbose=True, dtype=np.float32):
@@ -1728,6 +1729,7 @@ def find_surf_parc_centroids(parc, parc_space="fsaverage", parc_hemi=None, parc_
 
 
 
+@_restore_log_level
 def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
                        parc_space=None, parc_hemi=None, parc_symmetric=False,
                        n_nulls=1000, parc_resample=2, centroids=False,

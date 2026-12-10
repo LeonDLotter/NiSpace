@@ -29,7 +29,7 @@ def _merge_opts(name, defaults, user, allowed=None):
     _check_kwargs(lgr, user, set(defaults) if allowed is None else set(allowed),
                   f"'{name}' options")
     return defaults | user
-from .utils.utils import vect_to_vol_arr, set_log, apply_mni_mask
+from .utils.utils import vect_to_vol_arr, set_log, _restore_log_level, apply_mni_mask
 from .datasets import fetch_parcellation, fetch_template, parcellation_lib, template_lib
 from .core.constants import _SPACE_DEFAULT_VOL
 from .core import plot_layout as _layout
@@ -1901,6 +1901,7 @@ def heatmap(data=None, *,
     return HeatmapResult(fig, ax, collection, cax, leg)
 
 
+@_restore_log_level
 def view_surf(data=None, parcellation=None, hemi="L", template="fsaverage", replace_nan=0,
               template_kwargs=None, parcellation_kwargs=None,
               verbose=False, **kwargs):
@@ -2085,11 +2086,8 @@ def _load_fslr_assets(surf_mesh="inflated", res="32k"):
     if res in ("32k", "164k"):
         _valid_mesh.add("veryinflated")
     if surf_mesh not in _valid_mesh:
-        lgr.warning(
-            f"surf_mesh='{surf_mesh}' not available for fsLR/{res}. "
-            f"Choose from: {sorted(_valid_mesh)}. Falling back to 'inflated'."
-        )
-        surf_mesh = "inflated"
+        lgr.critical_raise(f"surf_mesh='{surf_mesh}' not available for fsLR/{res}. "
+                           f"Choose from: {sorted(_valid_mesh)}.", ValueError)
     surf_lh, surf_rh = fetch_template("fsLR", res=res, desc=surf_mesh, verbose=False)
     sulc_lh_path, sulc_rh_path = fetch_template("fsLR", res=res, desc="sulc", verbose=False)
     medial_lh_path, medial_rh_path = fetch_template("fsLR", res=res, desc="medial", verbose=False)
@@ -2121,11 +2119,8 @@ def _load_fsaverage_assets(surf_mesh="pial", res="41k"):
     from .datasets import fetch_template
     valid = {"pial", "white", "inflated", "sphere"}
     if surf_mesh not in valid:
-        lgr.warning(
-            f"surf_mesh='{surf_mesh}' not available for fsaverage/{res}. "
-            f"Choose from: {sorted(valid)}. Falling back to 'pial'."
-        )
-        surf_mesh = "pial"
+        lgr.critical_raise(f"surf_mesh='{surf_mesh}' not available for fsaverage/{res}. "
+                           f"Choose from: {sorted(valid)}.", ValueError)
     surf_lh, surf_rh = fetch_template("fsaverage", res=res, desc=surf_mesh, verbose=False)
     sulc_lh_path, sulc_rh_path = fetch_template("fsaverage", res=res, desc="sulc", verbose=False)
     medial_lh_path, medial_rh_path = fetch_template("fsaverage", res=res, desc="medial", verbose=False)
@@ -2453,6 +2448,7 @@ def _render_vol_row(ax, fig, stat_nii, bg_img, kind, display_mode, cut_coords,
                 _cax.set_title(colorbar_label, fontsize="medium")
 
 
+@_restore_log_level
 def brainplot(
     data,
     parcellation=None,
@@ -2538,9 +2534,10 @@ def brainplot(
         surface plots and MNI152NLin6Asym for volume plots. For GIfTI
         image input, the resolution is auto-detected from vertex count and
         ``space`` determines fsLR vs fsaverage (default: fsLR).
-    surf_mesh : {"inflated", "pial", "midthickness", "veryinflated"}
-        Surface geometry. For fsLR, available options depend on resolution
-        (``veryinflated`` only at 32k/164k). Ignored for non-surface plots.
+    surf_mesh : str, default "inflated"
+        Surface geometry. fsLR: ``"inflated"``, ``"midthickness"``, ``"sphere"``, and
+        ``"veryinflated"`` (32k/164k only); fsaverage: ``"inflated"``, ``"pial"``,
+        ``"white"``, ``"sphere"``. Others raise ``ValueError``. Not used for volume plots.
     views : list of str, optional
         Surface views as "<hemi>_<perspective>" strings.
         Default: ["left_lateral", "left_medial", "right_medial", "right_lateral"].
@@ -2653,8 +2650,6 @@ def brainplot(
     """
     from matplotlib.gridspec import GridSpec
     set_log(lgr, verbose)
-    lgr.warning("Brain plotting in NiSpace is experimental. "
-                "If things look off, feel free to raise a GitHub issue!")
 
     if views is None:
         views = ["left_lateral", "left_medial", "right_medial", "right_lateral"]

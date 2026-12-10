@@ -216,16 +216,17 @@ def test_maxT_raises_for_pasta_only(data):
         nsp.correct_p("maxT")
 
 
-def test_multiple_y_not_pooled(data, caplog):
+@pytest.mark.parametrize("option", [{"pooled_p": "mean"}, {"n_perm": 100},
+                                    {"memmap_path": True}, {"maps_batch_size": 5}])
+def test_options_without_effect_raise(data, option):
+    """PaSTA uses no null maps: these options used to be logged as ignored."""
     X, Y, coords, _ = data
     nsp = _nsp(X, Y)
-    with caplog.at_level(logging.WARNING):
-        p = _pasta_p(nsp, coords, pooled_p="mean")
-    assert list(p.index) == list(Y.index)
-    pd.testing.assert_frame_equal(nsp.get_p_values(), p)
-    # the warning points to the explicit route for a pooled test
-    assert "pooled_p is not applied" in caplog.text
-    assert "transform_y('mean(y)')" in caplog.text and "standardize='xyz'" in caplog.text
+    with pytest.raises(TypeError, match=next(iter(option))) as e:
+        nsp.permute("maps", maps_method="pasta", maps_options={"coords": coords}, **option)
+    if "pooled_p" in option:  # points to the explicit route for a pooled test
+        assert "transform_y('mean(y)')" in str(e.value)
+    assert not nsp._p_colocs
 
 
 def test_multiple_y_auto_logs_mean_map_hint(data, caplog):
@@ -234,7 +235,6 @@ def test_multiple_y_auto_logs_mean_map_hint(data, caplog):
     with caplog.at_level(logging.INFO):
         nsp.permute("maps", maps_method="pasta", maps_options={"coords": coords}, verbose=True)
     assert "transform_y('mean(y)')" in caplog.text
-    assert "pooled_p is not applied" not in caplog.text
 
 
 def test_mean_map_route_for_pooled_test(data):
