@@ -1906,6 +1906,24 @@ def generate_null_maps(method, data, parcellation, dist_mat=None, spin_mat=None,
     counterpart of the mirrored hemisphere rotations in spin tests. Cortex and subcortex MEMs
     have no geometric correspondence. Still, coupled flips are a subset of independent flips,
     so the test stays valid; on real data the coupling changed p-values only slightly.
+
+    Left/right symmetry differs between the methods. Brain maps are usually highly symmetric,
+    and nulls that lose this symmetry make the null distribution of a correlation between two
+    symmetric maps too narrow, which inflates false positives.
+
+    - Spin methods keep the map's own symmetry through the mirrored rotations.
+    - :func:`nulls_moran` keeps most of it: the MEMs are computed from each hemisphere's
+      distance matrix and sorted by eigenvalue, so with similar hemisphere geometry MEM *k*
+      describes the same pattern in both hemispheres, and the shared sign flips keep the map's
+      own left/right correlation (somewhat lower where the hemispheres' geometry differs). This
+      does not depend on the order of the parcels.
+    - :func:`nulls_burt2018` and :func:`nulls_burt2020` do not keep the map's symmetry. Their
+      nulls are coupled between hemispheres only because the same random draws land on the
+      same parcel position: with parcels listed in homologous order, nulls are partly
+      symmetric even for asymmetric or random data; with other orders (e.g. Schaefer), they
+      are nearly independent between hemispheres, also for symmetric maps.
+
+    Use a spin method where a cortical surface is available, otherwise :func:`nulls_moran`.
     """
     verbose = set_log(lgr, verbose)
 

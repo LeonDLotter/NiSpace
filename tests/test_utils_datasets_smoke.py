@@ -1,7 +1,7 @@
 """Smoke tests for the pure, local-file (no network) helpers in
 utils/utils_datasets.py -- hash calculation, file-extension parsing, and
 the nifti/gifti dtype-compression helpers -- and download()'s file handling
-with a fake HTTP response. Real downloads (get_file, sync_osf, _check_hash
+with a fake HTTP response. Real downloads (get_file, _check_hash
 against the real hash_lib) are out of scope for the unit tier; see
 tests/integration/ for real fetch_* coverage instead.
 """
@@ -126,3 +126,32 @@ def test_load_img_override_format_does_not_touch_the_file(tmp_path):
     np.testing.assert_array_equal(
         load_img(tmp_path / "c.download", override_file_format=".gii").agg_data(), np.arange(4))
     assert (tmp_path / "c.download").exists() and not (tmp_path / "c.gii").exists()
+
+
+def test_datalib_hosts_supported_by_download_file():
+    """Every file entry in the datalib JSONs names a host that download_file() can serve
+    (e.g. no leftover entries for removed private hosts)."""
+    import json
+    import typing
+    import inspect
+    from pathlib import Path
+    from nispace.utils.utils_datasets import download_file, datalib_dir
+
+    supported = set(typing.get_args(inspect.signature(download_file).parameters["host"].annotation))
+    hosts = {}
+
+    def walk(o, where):
+        if isinstance(o, dict):
+            if "host" in o and isinstance(o["host"], str):
+                hosts.setdefault(o["host"], where)
+            for k, v in o.items():
+                walk(v, f"{where}/{k}")
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, where)
+
+    for f in sorted(Path(datalib_dir).glob("*.json")):
+        walk(json.loads(f.read_text()), f.name)
+    assert hosts, "no host entries found in the datalib"
+    unsupported = {h: w for h, w in hosts.items() if h not in supported}
+    assert not unsupported, f"datalib hosts not supported by download_file(): {unsupported}"

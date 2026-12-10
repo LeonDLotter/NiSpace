@@ -1050,8 +1050,6 @@ def fetch_reference(dataset: str,
                     standardize_parcellated: bool = False,
                     return_metadata: bool = False,
                     print_references: bool = True,
-                    osf_config_file: str = None,
-                    github_config_file: str = None,
                     overwrite: bool = False,
                     check_file_hash: bool = True,
                     verbose: bool = True):
@@ -1135,12 +1133,6 @@ def fetch_reference(dataset: str,
         Print the dataset's description and citation information (and, if
         `return_metadata` or metadata is otherwise loaded, a per-map citation
         table) to stdout.
-    osf_config_file : str, optional
-        Path to an OSF credentials config file, required to access private maps
-        hosted on OSF (see :func:`~nispace.utils.utils_datasets.download_file`).
-    github_config_file : str, optional
-        Path to a GitHub credentials config file, required to access private maps
-        hosted on the private NiSpace-data GitHub repo.
     overwrite : bool, default False
         Re-download files even if already cached locally.
     check_file_hash : bool, default True
@@ -1275,23 +1267,7 @@ def fetch_reference(dataset: str,
         if len(maps_avail) == 0:
             lgr.critical_raise(f"Found no maps for space '{space}' in dataset '{dataset}'.",
                                ValueError)
-            
-        # Remove private maps
-        if not osf_config_file and not github_config_file:
-            if "mni" in space.lower():
-                maps_avail = [
-                    m for m in maps_avail
-                    if reference_lib[dataset]["map"][m][space]["host"] not in ["osfprivate", "github-nispace-private"]
-                ]
-            else:
-                maps_avail = [
-                    m for m in maps_avail
-                    if (reference_lib[dataset]["map"][m][space]["L"]["host"]
-                        if "L" in reference_lib[dataset]["map"][m][space]
-                        else reference_lib[dataset]["map"][m][space]["R"]["host"])
-                    not in ["osfprivate", "github-nispace-private"]
-                ]
-        
+
     lgr.debug(f"Loaded {len(maps_avail)} unfiltered map(s). "
               f"First 5: {maps_avail[:5] if len(maps_avail) >= 5 else maps_avail[:len(maps_avail)]}")
 
@@ -1413,9 +1389,7 @@ def fetch_reference(dataset: str,
     # Fetch paths to maps if no 'parcellation' is specified
     else:
         # get kwargs
-        get_file_kwargs = dict(
-            overwrite=overwrite, hash_check=check_file_hash,
-            osf_config_file=osf_config_file, github_config_file=github_config_file)
+        get_file_kwargs = dict(overwrite=overwrite, hash_check=check_file_hash)
         
         # MNI: one file per map
         if "mni" in space.lower():

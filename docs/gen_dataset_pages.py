@@ -181,8 +181,9 @@ def _map_folder_url(map_data):
                 return _gh_tree(folder)
     return None
 
-def _map_is_private(map_data):
-    """True if a map has no public github-nispace entry."""
+def _map_not_hosted(map_data):
+    """True if no file of a map is hosted in NiSpace-data (no github-nispace entry), e.g.
+    maps only available from neuromaps or another URL."""
     for space, val in map_data.items():
         if not isinstance(val, dict):
             continue
@@ -196,7 +197,7 @@ def _map_is_private(map_data):
 def _map_spaces(map_data):
     """NiSpace-processed spaces for a map (github-nispace host, non-Original keys)."""
     spaces = []
-    nispace_hosts = {"github-nispace", "github-nispace-private"}
+    nispace_hosts = {"github-nispace"}
     for space, val in map_data.items():
         if "Original" in space or not isinstance(val, dict):
             continue
@@ -399,13 +400,13 @@ def _collection_dropdown(data):
 
 def _map_dropdown(maps):
     """RST lines for a collapsible HTML table of individual maps with space links."""
-    public_maps = {n: d for n, d in maps.items() if not _map_is_private(d)}
-    if not public_maps:
+    hosted_maps = {n: d for n, d in maps.items() if not _map_not_hosted(d)}
+    if not hosted_maps:
         return []
 
     rows_html = []
-    for mname in sorted(public_maps.keys()):
-        mdata = public_maps[mname]
+    for mname in sorted(hosted_maps.keys()):
+        mdata = hosted_maps[mname]
         url = _map_folder_url(mdata)
         name_cell = _cl(mname, url) if url else _c(mname)
         spaces = _map_spaces(mdata)
@@ -420,7 +421,7 @@ def _map_dropdown(maps):
     )
     details = (
         f'<details class="nispace-details">'
-        f'<summary><strong>Show all {len(public_maps)} maps</strong></summary>'
+        f'<summary><strong>Show all {len(hosted_maps)} maps</strong></summary>'
         f'{table}'
         f'</details>'
     )
@@ -431,7 +432,7 @@ def _dataset_license_html(ds, data):
     """License string for a reference dataset.
 
     Uses a dataset-level ``license`` key if reference.json carries one; otherwise
-    summarizes the ``license`` column of the dataset's map_info.csv (public maps
+    summarizes the ``license`` column of the dataset's map_info.csv (hosted maps
     only, with per-license map counts if mixed). Returns None if neither exists."""
     if data.get("license"):
         return data["license"]
@@ -444,8 +445,8 @@ def _dataset_license_html(ds, data):
         return None
     maps = data.get("map", {})
     if maps:
-        public = [n for n, d in maps.items() if not _map_is_private(d)]
-        info = info.loc[info.index.isin(public)]
+        hosted = [n for n, d in maps.items() if not _map_not_hosted(d)]
+        info = info.loc[info.index.isin(hosted)]
     counts = info["license"].dropna().astype(str).str.strip().value_counts()
     if counts.empty:
         return None
@@ -560,7 +561,7 @@ def _gen_datasets(ref_lib):
     ov_rows = []
     for ds, data in ref_lib.items():
         _maps = data.get("map", {})
-        n_maps = sum(1 for d in _maps.values() if not _map_is_private(d))
+        n_maps = sum(1 for d in _maps.values() if not _map_not_hosted(d))
         n_tabs = len(data.get("tab", {}))
         n_colls = len(data.get("collection", {}))
         maps_str = str(n_maps) if n_maps else "tab."
@@ -631,8 +632,8 @@ def _gen_datasets(ref_lib):
             ))
 
         maps = data.get("map", {})
-        public_maps = {n: d for n, d in maps.items() if not _map_is_private(d)}
-        n_maps = len(public_maps)
+        hosted_maps = {n: d for n, d in maps.items() if not _map_not_hosted(d)}
+        n_maps = len(hosted_maps)
 
         lines.extend(_info_block(ds, data, n_maps))
         lines.extend(_collection_dropdown(data))

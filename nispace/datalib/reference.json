@@ -6317,20 +6317,6 @@
                     }
                 }
             },
-            "target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019": {
-                "MNIOriginal": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019_space-MNI152.nii.gz"
-                },
-                "MNI152NLin6Asym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019_space-MNI152NLin6Asym_desc-proc.nii.gz"
-                },
-                "MNI152NLin2009cAsym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019/target-CMRglu_tracer-fdg_n-28_dx-hc_pub-shokrikojori2019_space-MNI152NLin2009cAsym_desc-proc.nii.gz"
-                }
-            },
             "target-COX1_tracer-ps13_n-11_dx-hc_pub-kim2020": {
                 "MNIOriginal": {
                     "host": "url",
@@ -6884,20 +6870,6 @@
                     }
                 }
             },
-            "target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022": {
-                "MNIOriginal": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022_space-MNI152.nii.gz"
-                },
-                "MNI152NLin6Asym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022_space-MNI152NLin6Asym_desc-proc.nii.gz"
-                },
-                "MNI152NLin2009cAsym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022/target-GABAa_tracer-flumazenil_n-10_dx-hc_pub-kaulen2022_space-MNI152NLin2009cAsym_desc-proc.nii.gz"
-                }
-            },
             "target-H3_tracer-gsk189254_n-8_dx-hc_pub-gallezot2017": {
                 "MNIOriginal": {
                     "host": "neuromaps",
@@ -7169,20 +7141,6 @@
                         "host": "github-nispace",
                         "remote": "reference/pet/map/target-mGluR5_tracer-abp688_n-73_dx-hc_pub-smart2019/target-mGluR5_tracer-abp688_n-73_dx-hc_pub-smart2019_space-fsLR_desc-proc_hemi-R.surf.gii.gz"
                     }
-                }
-            },
-            "target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022": {
-                "MNIOriginal": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022_space-MNI152.nii.gz"
-                },
-                "MNI152NLin6Asym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022_space-MNI152NLin6Asym_desc-proc.nii.gz"
-                },
-                "MNI152NLin2009cAsym": {
-                    "host": "github-nispace-private",
-                    "remote": "reference/pet/map/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022/target-mGluR5_tracer-abp688_n-13_dx-hc_pub-kaulen2022_space-MNI152NLin2009cAsym_desc-proc.nii.gz"
                 }
             },
             "target-MOR_tracer-carfentanil_n-204_dx-hc_pub-kantonen2020": {
